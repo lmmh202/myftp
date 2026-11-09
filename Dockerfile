@@ -1,7 +1,7 @@
 FROM debian:bookworm-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev make
 WORKDIR /src
-COPY Makefile cli.c ./
+COPY Makefile ./
 COPY src ./src
 RUN make srv cli
 

@@ -5,17 +5,18 @@ BUILD := build
 
 COMMON_SRCS := $(wildcard src/common/*.c)
 SRV_SRCS := $(wildcard src/server/*.c) $(COMMON_SRCS)
-CLI_SRCS := cli.c
+CLI_SRCS := $(wildcard src/client/*.c) $(COMMON_SRCS)
 
 SRV_OBJS := $(SRV_SRCS:%.c=$(BUILD)/%.o)
+CLI_OBJS := $(CLI_SRCS:%.c=$(BUILD)/%.o)
 
 all: srv cli
 
 srv: $(SRV_OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
-cli: $(CLI_SRCS)
-	$(CC) $(CFLAGS) -o $@ $<
+cli: $(CLI_OBJS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -27,6 +28,6 @@ test: all
 clean:
 	rm -rf $(BUILD) srv cli logfile
 
--include $(SRV_OBJS:.o=.d)
+-include $(SRV_OBJS:.o=.d) $(CLI_OBJS:.o=.d)
 
 .PHONY: all test clean
