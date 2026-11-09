@@ -2,20 +2,14 @@
 
 #include "control.h"
 
-///////////////////////////////////////////////////////////////////////////////
-// handleLs                                                                  //
-// ========================================================================= //
-// Input: int argc, char **argv (argv[0] is "ls")                            //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: ls -> PORT + NLST with optional flags and path                   //
-///////////////////////////////////////////////////////////////////////////////
+/** Run the ls command by sending NLST with optional flags and path. */
 int handleLs(int argc, char **argv) {
     char buf[BUF_SIZE];              // built "NLST ...\n" line
-    int argIdx;                      // walk argv[] after command
+    int argIdx;
     char *optArg;                     // "-a" / "-l" / "-al" for NLST or NULL
     char *pathArg;                   // optional path or NULL
-    int hasA;                        // user asked -a
-    int hasL;                        // user asked -l
+    int hasA;
+    int hasL;
 
     optArg = NULL;
     pathArg = NULL;
@@ -34,9 +28,9 @@ int handleLs(int argc, char **argv) {
         } else {
             writeError("Error: invalid option\n");
             return 1;
-        } // end of if
+        }
         argIdx++;
-    } // end of while
+    }
 
     if (hasA && hasL) {
         optArg = "-al";
@@ -44,40 +38,34 @@ int handleLs(int argc, char **argv) {
         optArg = "-a";
     } else if (hasL) {
         optArg = "-l";
-    } // end of if
+    }
 
     if (argIdx < argc) {
         pathArg = argv[argIdx];
         argIdx++;
-    } // end of if
+    }
 
     if (argIdx < argc) {
         writeError("Error: too many arguments\n");
         return 1;
-    } // end of if
+    }
 
     memset(buf, 0, sizeof(buf));
     strcat(buf, "NLST");
     if (optArg != NULL) {
         strcat(buf, " ");
         strcat(buf, optArg);
-    } // end of if
+    }
     if (pathArg != NULL) {
         strcat(buf, " ");
         strcat(buf, pathArg);
-    } // end of if
+    }
     strcat(buf, "\n");
 
     return runDataFtpCmd(buf, -1, -1, NULL, 0);
-} // end of handleLs
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleDir                                                                 //
-// ========================================================================= //
-// Input: int argc, char **argv                                              //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: dir -> PORT + LIST                                               //
-///////////////////////////////////////////////////////////////////////////////
+/** Run the dir command by sending LIST. */
 int handleDir(int argc, char **argv) {
     char buf[BUF_SIZE];
     char *pathArg;
@@ -87,75 +75,63 @@ int handleDir(int argc, char **argv) {
     if (argc > 2) {
         writeError("Error: too many arguments\n");
         return 1;
-    } // end of if
+    }
 
     if (argc == 2) {
         if (argv[1][0] == '-') {
             writeError("Error: invalid option\n");
             return 1;
-        } // end of if
+        }
         pathArg = argv[1];
-    } // end of if
+    }
 
     memset(buf, 0, sizeof(buf));
     strcat(buf, "LIST");
     if (pathArg != NULL) {
         strcat(buf, " ");
         strcat(buf, pathArg);
-    } // end of if
+    }
     strcat(buf, "\n");
 
     return runDataFtpCmd(buf, -1, -1, NULL, 0);
-} // end of handleDir
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handlePwd                                                                 //
-// ========================================================================= //
-// Input: int argc, char **argv                                              //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: PWD on control connection                                        //
-///////////////////////////////////////////////////////////////////////////////
+/** Print the remote working directory using PWD. */
 int handlePwd(int argc, char **argv) {
     if (argc > 1) {
         if (argv[1][0] == '-') {
             writeError("Error: invalid option\n");
         } else {
             writeError("Error: argument is not required\n");
-        } // end of if
+        }
         return 1;
-    } // end of if
+    }
 
     if (sendFtpLine("PWD\n") < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
-    } // end of if
+    }
     return 0;
-} // end of handlePwd
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleCd                                                                  //
-// ========================================================================= //
-// Input: int argc, char **argv                                              //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: CWD / CDUP conversion                                            //
-///////////////////////////////////////////////////////////////////////////////
+/** Change the remote working directory using CWD or CDUP. */
 int handleCd(int argc, char **argv) {
     char buf[BUF_SIZE];
 
     if (argc < 2) {
         writeError("Error: argument is required\n");
         return 1;
-    } // end of if
+    }
 
     if (argv[1][0] == '-') {
         writeError("Error: invalid option\n");
         return 1;
-    } // end of if
+    }
 
     if (argc > 2) {
         writeError("Error: too many arguments\n");
         return 1;
-    } // end of if
+    }
 
     memset(buf, 0, sizeof(buf));
     if (strcmp(argv[1], "..") == 0) {
@@ -164,22 +140,16 @@ int handleCd(int argc, char **argv) {
         strcat(buf, "CWD ");
         strcat(buf, argv[1]);
         strcat(buf, "\n");
-    } // end of if
+    }
 
     if (sendFtpLine(buf) < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
-    } // end of if
+    }
     return 0;
-} // end of handleCd
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleMultiArgCmd                                                         //
-// ========================================================================= //
-// Input: int argc, char **argv, const char *cmd -> "MKD "/"DELE "/"RMD "    //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: MKD / DELE / RMD on remote rely on server 250/550 replies        //
-///////////////////////////////////////////////////////////////////////////////
+/** Send a remote MKD, DELE or RMD command for each path argument. */
 int handleMultiArgCmd(int argc, char **argv, const char *cmd) {
     char buf[BUF_SIZE];
     int i;
@@ -187,12 +157,12 @@ int handleMultiArgCmd(int argc, char **argv, const char *cmd) {
     if (argc < 2) {
         writeError("Error: argument is required\n");
         return 1;
-    } // end of if
+    }
 
     if (argv[1][0] == '-') {
         writeError("Error: invalid option\n");
         return 1;
-    } // end of if
+    }
 
     for (i = 1; i < argc; i++) {
         memset(buf, 0, sizeof(buf));
@@ -202,52 +172,28 @@ int handleMultiArgCmd(int argc, char **argv, const char *cmd) {
         if (sendFtpLine(buf) < 0) {
             writeError("Error: socket I/O failed\n");
             return 1;
-        } // end of if
-    } // end of for
+        }
+    }
 
     return 0;
-} // end of handleMultiArgCmd
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleMkdir                                                               //
-// ========================================================================= //
-// Input: int argc, char **argv                                              //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: mkdir -> MKD                                                     //
-///////////////////////////////////////////////////////////////////////////////
+/** Create remote directories with MKD. */
 int handleMkdir(int argc, char **argv) {
     return handleMultiArgCmd(argc, argv, "MKD ");
-} // end of handleMkdir
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleDelete                                                              //
-// ========================================================================= //
-// Input: int argc, char **argv                                              //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: delete -> DELE                                                   //
-///////////////////////////////////////////////////////////////////////////////
+/** Delete remote files with DELE. */
 int handleDelete(int argc, char **argv) {
     return handleMultiArgCmd(argc, argv, "DELE ");
-} // end of handleDelete
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleRmdir                                                               //
-// ========================================================================= //
-// Input: int argc, char **argv                                              //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: rmdir -> RMD                                                     //
-///////////////////////////////////////////////////////////////////////////////
+/** Remove remote directories with RMD. */
 int handleRmdir(int argc, char **argv) {
     return handleMultiArgCmd(argc, argv, "RMD ");
-} // end of handleRmdir
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleRename                                                              //
-// ========================================================================= //
-// Input: int argc, char **argv                                              //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: RNFR then RNTO on control connection                             //
-///////////////////////////////////////////////////////////////////////////////
+/** Rename a remote path with RNFR followed by RNTO. */
 int handleRename(int argc, char **argv) {
     char buf[BUF_SIZE];
     int code;
@@ -255,12 +201,12 @@ int handleRename(int argc, char **argv) {
     if (argc < 3) {
         writeError("Error: two arguments are required\n");
         return 1;
-    } // end of if
+    }
 
     if (argc > 3) {
         writeError("Error: too many arguments\n");
         return 1;
-    } // end of if
+    }
 
     memset(buf, 0, sizeof(buf));
     strcat(buf, "RNFR ");
@@ -270,10 +216,10 @@ int handleRename(int argc, char **argv) {
     if (code < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
-    } // end of if
+    }
     if (code != 350) {
         return 1;
-    } // end of if
+    }
 
     memset(buf, 0, sizeof(buf));
     strcat(buf, "RNTO ");
@@ -282,19 +228,12 @@ int handleRename(int argc, char **argv) {
     if (sendFtpLine(buf) < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
-    } // end of if
+    }
 
     return 0;
-} // end of handleRename
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleTypeCmd                                                             //
-// ========================================================================= //
-// Input: const char *ftpLine -> TYPE I or TYPE A line,                      //
-//        char typeCh -> 'I' or 'A'                                          //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: Send TYPE command and update gTransferType on 201                //
-///////////////////////////////////////////////////////////////////////////////
+/** Send a TYPE command and update gTransferType on a 201 reply. */
 int handleTypeCmd(const char *ftpLine, char typeCh) {
     int code;
 
@@ -302,135 +241,104 @@ int handleTypeCmd(const char *ftpLine, char typeCh) {
     if (code < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
-    } // end of if
+    }
     if (code != 201) {
         return 1;
-    } // end of if
+    }
     gTransferType = typeCh;
     return 0;
-} // end of handleTypeCmd
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleBin                                                                 //
-// ========================================================================= //
-// Input: int argc, char **argv                                              //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: bin -> TYPE I                                                    //
-///////////////////////////////////////////////////////////////////////////////
+/** Switch to binary transfers with TYPE I. */
 int handleBin(int argc, char **argv) {
     if (argc > 1) {
         if (argv[1][0] == '-') {
             writeError("Error: invalid option\n");
         } else {
             writeError("Error: argument is not required\n");
-        } // end of if
+        }
         return 1;
-    } // end of if
+    }
     return handleTypeCmd("TYPE I\n", 'I');
-} // end of handleBin
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleAscii                                                               //
-// ========================================================================= //
-// Input: int argc, char **argv                                              //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: ascii -> TYPE A                                                  //
-///////////////////////////////////////////////////////////////////////////////
+/** Switch to ASCII transfers with TYPE A. */
 int handleAscii(int argc, char **argv) {
     if (argc > 1) {
         if (argv[1][0] == '-') {
             writeError("Error: invalid option\n");
         } else {
             writeError("Error: argument is not required\n");
-        } // end of if
+        }
         return 1;
-    } // end of if
+    }
     return handleTypeCmd("TYPE A\n", 'A');
-} // end of handleAscii
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleType                                                                //
-// ========================================================================= //
-// Input: int argc, char **argv (type binary|ascii)                          //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: type binary|ascii -> TYPE I|A                                    //
-///////////////////////////////////////////////////////////////////////////////
+/** Switch the transfer type by name, binary or ascii. */
 int handleType(int argc, char **argv) {
     if (argc < 2) {
         writeError("Error: argument is required\n");
         return 1;
-    } // end of if
+    }
     if (argc > 2) {
         writeError("Error: too many arguments\n");
         return 1;
-    } // end of if
+    }
 
     if (strcmp(argv[1], "binary") == 0) {
         return handleTypeCmd("TYPE I\n", 'I');
     } else if (strcmp(argv[1], "ascii") == 0) {
         return handleTypeCmd("TYPE A\n", 'A');
-    } // end of if
+    }
 
     writeError("Error: invalid argument\n");
     return 1;
-} // end of handleType
+}
 
+/** Send a one-file query such as SIZE or MDTM and print the 213 reply. */
 static int handleFileQuery(int argc, char **argv, const char *verb) {
     char buf[BUF_SIZE];
 
     if (argc != 2) {
         writeError("Error: exactly one file name is required\n");
         return 1;
-    } // end of if
+    }
     snprintf(buf, sizeof(buf), "%s %s\n", verb, argv[1]);
     return (sendFtpLine(buf) == 213) ? 0 : 1;
-} // end of handleFileQuery
+}
 
-// passive [on|off]: choose PASV or PORT; no argument toggles.
+/** passive [on|off]: choose PASV or PORT; no argument toggles. */
 int handlePassive(int argc, char **argv) {
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "on") != 0 &&
                      strcmp(argv[1], "off") != 0)) {
         writeError("Error: usage: passive [on|off]\n");
         return 1;
-    } // end of if
+    }
     gPassive = (argc == 2) ? (strcmp(argv[1], "on") == 0) : !gPassive;
     writeStr(gPassive ? "Passive mode: on\n" : "Passive mode: off\n");
     return 0;
-} // end of handlePassive
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// handleQuit                                                                //
-// ========================================================================= //
-// Input: int argc, char **argv                                              //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: Send QUIT; caller reads final reply via dispatch return 2        //
-///////////////////////////////////////////////////////////////////////////////
+/** Send QUIT and leave reading the final reply to the caller. */
 int handleQuit(int argc, char **argv) {
     if (argc > 1) {
         if (argv[1][0] == '-') {
             writeError("Error: invalid option\n");
         } else {
             writeError("Error: argument is not required\n");
-        } // end of if
+        }
         return 1;
-    } // end of if
+    }
 
     if (sendFtpLine("QUIT\n") < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
-    } // end of if
+    }
     return 0;
-} // end of handleQuit
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// tokenizeLine                                                             //
-// ========================================================================= //
-// Input: char *line -> mutable line,                                        //
-//        char *argvOut[] -> token pointers,                                //
-//        int maxargv -> capacity                                            //
-// Output: int argc                                                          //
-// Purpose: Split line into argv-like tokens                                 //
-///////////////////////////////////////////////////////////////////////////////
+/** Split a line into argv-style tokens. */
 int tokenizeLine(char *line, char *argvOut[], int maxargv) {
     int argc;
     char *tok;
@@ -440,24 +348,18 @@ int tokenizeLine(char *line, char *argvOut[], int maxargv) {
     while (tok != NULL && argc < maxargv - 1) {
         argvOut[argc++] = tok;
         tok = strtok(NULL, " \t\r\n");
-    } // end of while
+    }
     argvOut[argc] = NULL;
     return argc;
-} // end of tokenizeLine
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// dispatchUserCmd                                                         //
-// ========================================================================= //
-// Input: int uargc, char **uargv                                            //
-// Output: int - 2 quit, 1 fail, 0 ok                                        //
-// Purpose: Map user command to handlers                                    //
-///////////////////////////////////////////////////////////////////////////////
+/** Call the handler for a user command. */
 int dispatchUserCmd(int uargc, char **uargv) {
     char *cmd;
 
     if (uargc < 1) {
         return 0;
-    } // end of if
+    }
     cmd = uargv[0];
 
     if (strcmp(cmd, "ls") == 0) {
@@ -499,10 +401,10 @@ int dispatchUserCmd(int uargc, char **uargv) {
     } else if (strcmp(cmd, "quit") == 0) {
         if (handleQuit(uargc, uargv) != 0) {
             return 1;
-        } // end of if
+        }
         return 2;
     } else {
         writeError("Error: unknown command\n");
         return 1;
-    } // end of if
-} // end of dispatchUserCmd
+    }
+}

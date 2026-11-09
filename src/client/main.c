@@ -2,24 +2,13 @@
 
 #include "control.h"
 
-///////////////////////////////////////////////////////////////////////////////
-// onSigint                                                                 //
-// ========================================================================= //
-// Input: int signo -> signal number                                         //
-// Output: None                                                              //
-// Purpose: Mark SIGINT for main loop cleanup                                //
-///////////////////////////////////////////////////////////////////////////////
+/** Record SIGINT for cleanup in the main loop. */
 void onSigint(int signo) {
     (void)signo;
     gSigint = 1;
-} // end of onSigint
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// cleanupSendQuit                                                         //
-// ========================================================================= //
-// Output: None                                                              //
-// Purpose: Best-effort QUIT on control socket before exit                   //
-///////////////////////////////////////////////////////////////////////////////
+/** Send QUIT on the control socket, best effort, before exit. */
 void cleanupSendQuit(void) {
     char lineBuf[BUF_SIZE];
 
@@ -28,20 +17,14 @@ void cleanupSendQuit(void) {
         writeFull(gSockfd, "QUIT\n", 5);
         if (readLine(gSockfd, lineBuf, sizeof(lineBuf)) >= 0) {
             printReplyLine(lineBuf);
-        } // end of if
+        }
         shutdown(gSockfd, SHUT_RDWR);
         close(gSockfd);
         gSockfd = -1;
-    } // end of if
-} // end of cleanupSendQuit
+    }
+}
 
-///////////////////////////////////////////////////////////////////////////////
-// main                                                                      //
-// ========================================================================= //
-// Input: argv[1]=server IP, argv[2]=port                                    //
-// Output: int - 0 success, 1 fail                                           //
-// Purpose: Connect, welcome, login, ftp> command loop                       //
-///////////////////////////////////////////////////////////////////////////////
+/** Connect to the server, log in, and run the interactive command loop. */
 int main(int argc, char **argv) {
     int sockfd;                      // TCP socket before copied to gSockfd
     struct sockaddr_in servaddr;
@@ -51,14 +34,14 @@ int main(int argc, char **argv) {
     char inputBuf[BUF_SIZE - 64];    // room for verbs when building commands
     char workBuf[BUF_SIZE];
     char *tokv[MAX_TOKENS];          // tokenizeLine output pointers
-    int uargc;                       // user command token count
+    int uargc;
     int rc;
-    int code;                        // FTP reply code
+    int code;
 
     if (argc != 3) {
         writeError("Usage: ./cli <server_ip> <port>\n");
         return 1;
-    } // end of if
+    }
 
     signal(SIGPIPE, SIG_IGN);
 
@@ -68,13 +51,13 @@ int main(int argc, char **argv) {
     if (sigaction(SIGINT, &sa, NULL) < 0) {
         writeError("sigaction() error\n");
         return 1;
-    } // end of if
+    }
 
     sockfd = socket(PF_INET, SOCK_STREAM, 0);
     if (sockfd < 0) {
         writeError("socket() error!!\n");
         return 1;
-    } // end of if
+    }
 
     memset(&servaddr, 0, sizeof(servaddr));
     servaddr.sin_family = PF_INET;
@@ -83,13 +66,13 @@ int main(int argc, char **argv) {
         writeError("invalid server address\n");
         close(sockfd);
         return 1;
-    } // end of if
+    }
 
     if (connect(sockfd, (struct sockaddr *)&servaddr, sizeof(servaddr)) < 0) {
         writeError("connect() error!!\n");
         close(sockfd);
         return 1;
-    } // end of if
+    }
 
     gSockfd = sockfd;
 
@@ -100,51 +83,51 @@ int main(int argc, char **argv) {
         close(sockfd);
         gSockfd = -1;
         return 1;
-    } // end of if
+    }
     printReplyLine(lineBuf);
     code = getReplyCode(lineBuf);
     if (code == 431) {
         close(sockfd);
         gSockfd = -1;
         return 1;
-    } // end of if
+    }
     if (code != 220) {
         close(sockfd);
         gSockfd = -1;
         return 1;
-    } // end of if
+    }
 
     if (ftpLogin() < 0) {
         shutdown(sockfd, SHUT_RDWR);
         close(sockfd);
         gSockfd = -1;
         return 1;
-    } // end of if
+    }
 
     while (1) {
         if (gSigint) {
             cleanupSendQuit();
             return 0;
-        } // end of if
+        }
 
         if (write(STDOUT_FILENO, "ftp> ", 5) != 5) {
             break;
-        } // end of if
+        }
 
         if (fgets(inputBuf, (int)sizeof(inputBuf), stdin) == NULL) {
             if (gSigint) {
                 cleanupSendQuit();
                 return 0;
-            } // end of if
+            }
             break;
-        } // end of if
+        }
 
         memset(workBuf, 0, sizeof(workBuf));
         strncpy(workBuf, inputBuf, sizeof(workBuf) - 1);
         uargc = tokenizeLine(workBuf, tokv, MAX_TOKENS);
         if (uargc == 0) {
             continue;
-        } // end of if
+        }
 
         rc = dispatchUserCmd(uargc, tokv);
         if (rc == 2) {
@@ -154,11 +137,11 @@ int main(int argc, char **argv) {
             return 0;
         } else if (rc != 0) {
             continue;
-        } // end of if
-    } // end of while
+        }
+    }
 
     shutdown(sockfd, SHUT_RDWR);
     close(sockfd);
     gSockfd = -1;
     return 0;
-} // end of main
+}
