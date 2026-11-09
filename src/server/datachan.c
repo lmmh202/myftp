@@ -10,19 +10,19 @@
 // Purpose: Close active data connection if open                             //
 ///////////////////////////////////////////////////////////////////////////////
 void closeDataConn(void) {
-    if (gDataConnfd >= 0) {
-        close(gDataConnfd);
-        gDataConnfd = -1;
+    if (gSession.dataConnfd >= 0) {
+        close(gSession.dataConnfd);
+        gSession.dataConnfd = -1;
     } // end of if
-    if (gPasvListenfd >= 0) {
-        close(gPasvListenfd);
-        gPasvListenfd = -1;
+    if (gSession.pasvListenfd >= 0) {
+        close(gSession.pasvListenfd);
+        gSession.pasvListenfd = -1;
     } // end of if
 } // end of closeDataConn
 
 // A transfer may start once PORT connected or PASV/EPSV is listening.
 int dataChannelReady(void) {
-    return gDataConnfd >= 0 || gPasvListenfd >= 0;
+    return gSession.dataConnfd >= 0 || gSession.pasvListenfd >= 0;
 } // end of dataChannelReady
 
 // Accept the passive connection, ignoring peers other than the control client.
@@ -34,15 +34,15 @@ int attachDataConn(void) {
     int fd;
     int n;
 
-    if (gDataConnfd >= 0) {
+    if (gSession.dataConnfd >= 0) {
         return 0;
     } // end of if
-    if (gPasvListenfd < 0) {
+    if (gSession.pasvListenfd < 0) {
         return -1;
     } // end of if
 
     while (1) {
-        pfd.fd = gPasvListenfd;
+        pfd.fd = gSession.pasvListenfd;
         pfd.events = POLLIN;
         n = poll(&pfd, 1, PASV_ACCEPT_TIMEOUT_MS);
         if (n < 0 && errno == EINTR) {
@@ -53,20 +53,20 @@ int attachDataConn(void) {
         } // end of if
 
         peerLen = sizeof(peer);
-        fd = accept(gPasvListenfd, (struct sockaddr *)&peer, &peerLen);
+        fd = accept(gSession.pasvListenfd, (struct sockaddr *)&peer, &peerLen);
         if (fd < 0) {
             return -1;
         } // end of if
         if (inet_ntop(AF_INET, &peer.sin_addr, peerIp, sizeof(peerIp)) != NULL &&
-            strcmp(peerIp, gClientIp) == 0) {
+            strcmp(peerIp, gSession.clientIp) == 0) {
             break;
         } // end of if
         close(fd);
     } // end of while
 
-    close(gPasvListenfd);
-    gPasvListenfd = -1;
-    gDataConnfd = fd;
+    close(gSession.pasvListenfd);
+    gSession.pasvListenfd = -1;
+    gSession.dataConnfd = fd;
     return 0;
 } // end of attachDataConn
 
@@ -128,7 +128,7 @@ static int openPasvListener(int connfd) {
         return -1;
     } // end of if
 
-    gPasvListenfd = fd;
+    gSession.pasvListenfd = fd;
     return (int)ntohs(addr.sin_port);
 } // end of openPasvListener
 
@@ -262,6 +262,6 @@ int execPort(const char *line) {
         return -1;
     } // end of if
 
-    gDataConnfd = datafd;
+    gSession.dataConnfd = datafd;
     return 0;
 } // end of execPort

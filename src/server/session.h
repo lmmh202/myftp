@@ -29,23 +29,29 @@
 #define LOG_NAME "logfile"
 #define PASV_ACCEPT_TIMEOUT_MS 10000
 
-extern int gConnfd;
 extern char gLogPath[PATH_LEN + 300];
-extern int gDataConnfd;
-extern int gPasvListenfd;
-extern off_t gRestOffset;
 extern int gListenfd;
-extern char gTransferType;
-extern int gLoggedIn;
-extern int gAuthFailCount;
-extern char gClientUser[USER_NAME_LEN];
-extern char gClientIp[32];
-extern unsigned short gClientPort;
-extern time_t gSessionStart;
-extern char gListBuf[LIST_CAP];
-extern size_t gListLen;
-extern char gRnfrBuf[PATH_LEN];
-extern int gWaitingRnto;
+
+// State of the one client session handled by this forked process.
+struct session {
+    int connfd;                      // client control socket; -1 if none
+    int dataConnfd;                  // active data socket after PORT
+    int pasvListenfd;                // passive listener awaiting the client
+    off_t restOffset;                // pending REST offset for next transfer
+    char transferType;               // 'I' binary, 'A' ascii
+    int loggedIn;
+    int authFailCount;
+    char clientUser[USER_NAME_LEN];
+    char clientIp[32];               // client IPv4 string for logging
+    unsigned short clientPort;       // client TCP port for logging
+    time_t sessionStart;             // session start time for LOG_OUT duration
+    char listBuf[LIST_CAP];          // NLST/LIST listing assembled before data send
+    size_t listLen;                  // used length of listBuf
+    char rnfrBuf[PATH_LEN];          // path saved between RNFR and RNTO
+    int waitingRnto;                 // 1 if RNFR received, RNTO expected next
+};
+
+extern struct session gSession;
 
 // main.c
 void sigchldHandler(int signo);

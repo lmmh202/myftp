@@ -39,8 +39,8 @@ int sendReply(int connfd, int code, const char *msg) {
     } // end of if
     writeStrFd(STDOUT_FILENO, outLine);
 
-    if (gLoggedIn) {
-        logClient(gClientUser, logLine);
+    if (gSession.loggedIn) {
+        logClient(gSession.clientUser, logLine);
     } else {
         logClient("", logLine);
     } // end of if
@@ -75,8 +75,8 @@ int sendReplyLogged(int connfd, int code, const char *msg, size_t xferBytes) {
     } // end of if
     writeStrFd(STDOUT_FILENO, outLine);
 
-    if (gLoggedIn) {
-        logClient(gClientUser, logLine);
+    if (gSession.loggedIn) {
+        logClient(gSession.clientUser, logLine);
     } else {
         logClient("", logLine);
     } // end of if

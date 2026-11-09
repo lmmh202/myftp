@@ -2,23 +2,15 @@
 
 #include "session.h"
 
-int gConnfd = -1;                    // current client control socket; -1 if none
 char gLogPath[PATH_LEN + 300];       // absolute path to logfile beside srv binary
-int gDataConnfd = -1;                // active data socket after PORT
-int gPasvListenfd = -1;               // passive listener awaiting the client
-off_t gRestOffset = 0;               // pending REST offset for next transfer
 int gListenfd = -1;                  // parent listen socket; -1 if closed
-char gTransferType = 'I';            // 'I' binary, 'A' ascii
-int gLoggedIn = 0;
-int gAuthFailCount = 0;
-char gClientUser[USER_NAME_LEN];
-char gClientIp[32];                  // client IPv4 string for logging
-unsigned short gClientPort;          // client TCP port for logging
-time_t gSessionStart;                // session start time for LOG_OUT duration
-char gListBuf[LIST_CAP];             // NLST/LIST listing assembled before data send
-size_t gListLen;                     // used length of gListBuf
-char gRnfrBuf[PATH_LEN];             // path saved between RNFR and RNTO
-int gWaitingRnto;                    // 1 if RNFR received, RNTO expected next
+
+struct session gSession = {
+    .connfd = -1,
+    .dataConnfd = -1,
+    .pasvListenfd = -1,
+    .transferType = 'I',
+};
 
 ///////////////////////////////////////////////////////////////////////////////
 // parseLine                                                                 //
@@ -211,7 +203,7 @@ int dispatchFtpCmd(int connfd, char *cmd, char *arg1, char *arg2,
         closeDataConn();             // data channels are single-use, even on 550
     } // end of if
     if (!keepsRest) {
-        gRestOffset = 0;
+        gSession.restOffset = 0;
     } // end of if
     return rc;
 } // end of dispatchFtpCmd
@@ -239,26 +231,26 @@ void processClientSession(int connfd, const struct sockaddr_in *cliaddr) {
     int authDone;                    // 1 after 230 logged in
     int quitSession;                 // 1 to exit read loop after QUIT
 
-    gConnfd = connfd;
-    gDataConnfd = -1;
-    gPasvListenfd = -1;
-    gRestOffset = 0;
-    gTransferType = 'I';
-    gLoggedIn = 0;
-    gAuthFailCount = 0;
-    gWaitingRnto = 0;
-    memset(gClientUser, 0, sizeof(gClientUser));
-    memset(gRnfrBuf, 0, sizeof(gRnfrBuf));
-    strncpy(gClientIp, inet_ntoa(cliaddr->sin_addr), sizeof(gClientIp) - 1);
-    gClientIp[sizeof(gClientIp) - 1] = '\0';
-    gClientPort = ntohs(cliaddr->sin_port);
+    gSession.connfd = connfd;
+    gSession.dataConnfd = -1;
+    gSession.pasvListenfd = -1;
+    gSession.restOffset = 0;
+    gSession.transferType = 'I';
+    gSession.loggedIn = 0;
+    gSession.authFailCount = 0;
+    gSession.waitingRnto = 0;
+    memset(gSession.clientUser, 0, sizeof(gSession.clientUser));
+    memset(gSession.rnfrBuf, 0, sizeof(gSession.rnfrBuf));
+    strncpy(gSession.clientIp, inet_ntoa(cliaddr->sin_addr), sizeof(gSession.clientIp) - 1);
+    gSession.clientIp[sizeof(gSession.clientIp) - 1] = '\0';
+    gSession.clientPort = ntohs(cliaddr->sin_port);
 
-    if (checkClientAccess(gClientIp) == 0) {
+    if (checkClientAccess(gSession.clientIp) == 0) {
         // if client not in access.txt, send 431 and close session
         sendReply(connfd, 431, "This client can't access. Close the session.");
         logClient("", "LOG_FAIL");
         close(connfd);
-        gConnfd = -1;
+        gSession.connfd = -1;
         return;
     } // end of if
 
@@ -341,12 +333,12 @@ void processClientSession(int connfd, const struct sockaddr_in *cliaddr) {
         } // end of if
     } // end of while
 
-    if (gLoggedIn && !quitSession) {
+    if (gSession.loggedIn && !quitSession) {
         // if logged in and not quitting, log session out
         logSessionOut();
     } // end of if
 
     closeDataConn();
     close(connfd);
-    gConnfd = -1;
+    gSession.connfd = -1;
 } // end of processClientSession

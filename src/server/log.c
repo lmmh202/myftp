@@ -98,11 +98,11 @@ void logClient(const char *user, const char *comment) {
 
     // if user is not NULL and not empty, log user and comment, otherwise log comment only
     if (user != NULL && user[0] != '\0') {
-        snprintf(line, sizeof(line), "%s [%s:%u] %s %s\n", ct, gClientIp,
-                 (unsigned)gClientPort, user, comment);
+        snprintf(line, sizeof(line), "%s [%s:%u] %s %s\n", ct, gSession.clientIp,
+                 (unsigned)gSession.clientPort, user, comment);
     } else {
-        snprintf(line, sizeof(line), "%s [%s:%u]  %s\n", ct, gClientIp,
-                 (unsigned)gClientPort, comment);
+        snprintf(line, sizeof(line), "%s [%s:%u]  %s\n", ct, gSession.clientIp,
+                 (unsigned)gSession.clientPort, comment);
     } // end of if
 
     fputs(line, fp);
@@ -120,14 +120,14 @@ void logSessionOut(void) {
     char comment[128];
     long elapsed;
 
-    if (!gLoggedIn) {
+    if (!gSession.loggedIn) {
         return;
     } // end of if
 
-    elapsed = (long)(time(NULL) - gSessionStart);
+    elapsed = (long)(time(NULL) - gSession.sessionStart);
     snprintf(comment, sizeof(comment),
              "LOG_OUT [total service time : %ld sec]", elapsed);
-    logClient(gClientUser, comment);
+    logClient(gSession.clientUser, comment);
 } // end of logSessionOut
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -140,8 +140,8 @@ void logSessionOut(void) {
 void logCmdLine(const char *line) {
     if (strncmp(line, "PASS", 4) == 0) {
         logClient("", "PASS ****");  // never write credentials to the log
-    } else if (gLoggedIn) {
-        logClient(gClientUser, line);
+    } else if (gSession.loggedIn) {
+        logClient(gSession.clientUser, line);
     } else {
         logClient("", line);
     } // end of if

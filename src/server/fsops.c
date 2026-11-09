@@ -138,9 +138,9 @@ int execRnfr(int connfd, char *name) {
         return send550NotFound(connfd, name);
     } // end of if
 
-    strncpy(gRnfrBuf, name, PATH_LEN - 1);
-    gRnfrBuf[PATH_LEN - 1] = '\0';
-    gWaitingRnto = 1;
+    strncpy(gSession.rnfrBuf, name, PATH_LEN - 1);
+    gSession.rnfrBuf[PATH_LEN - 1] = '\0';
+    gSession.waitingRnto = 1;
 
     return sendReply(connfd, 350, "File exists, ready to rename.");
 } // end of execRnfr
@@ -155,31 +155,31 @@ int execRnfr(int connfd, char *name) {
 int execRnto(int connfd, char *newName) {
     char msg[BUF_SIZE];
 
-    if (!gWaitingRnto) {
+    if (!gSession.waitingRnto) {
         snprintf(msg, sizeof(msg), ": can't be renamed.");
         return sendReply(connfd, 550, msg);
     } // end of if
 
     if (newName == NULL || strlen(newName) == 0) {
-        snprintf(msg, sizeof(msg), "%s: can't be renamed.", gRnfrBuf);
-        gWaitingRnto = 0;
+        snprintf(msg, sizeof(msg), "%s: can't be renamed.", gSession.rnfrBuf);
+        gSession.waitingRnto = 0;
         return sendReply(connfd, 550, msg);
     } // end of if
 
     if (access(newName, F_OK) == 0) {
-        snprintf(msg, sizeof(msg), "%s: can't be renamed.", gRnfrBuf);
-        gWaitingRnto = 0;
+        snprintf(msg, sizeof(msg), "%s: can't be renamed.", gSession.rnfrBuf);
+        gSession.waitingRnto = 0;
         return sendReply(connfd, 550, msg);
     } // end of if
 
-    if (rename(gRnfrBuf, newName) < 0) {
-        snprintf(msg, sizeof(msg), "%s: can't be renamed.", gRnfrBuf);
-        gWaitingRnto = 0;
+    if (rename(gSession.rnfrBuf, newName) < 0) {
+        snprintf(msg, sizeof(msg), "%s: can't be renamed.", gSession.rnfrBuf);
+        gSession.waitingRnto = 0;
         return sendReply(connfd, 550, msg);
     } // end of if
 
-    gWaitingRnto = 0;
-    memset(gRnfrBuf, 0, sizeof(gRnfrBuf));
+    gSession.waitingRnto = 0;
+    memset(gSession.rnfrBuf, 0, sizeof(gSession.rnfrBuf));
 
     return sendReply(connfd, 250, "RNTO command succeeds.");
 } // end of execRnto

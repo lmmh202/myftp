@@ -21,8 +21,8 @@ int cmpStr(const void *a, const void *b) {
 // Purpose: Clear directory listing output buffer                            //
 ///////////////////////////////////////////////////////////////////////////////
 void listReset(void) {
-    gListLen = 0;
-    gListBuf[0] = '\0';
+    gSession.listLen = 0;
+    gSession.listBuf[0] = '\0';
 } // end of listReset
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -30,21 +30,21 @@ void listReset(void) {
 // ========================================================================= //
 // Input: const char *chunk -> text to append                                //
 // Output: int - 0 ok, -1 overflow                                           //
-// Purpose: Append text to gListBuf for NLST/LIST output                     //
+// Purpose: Append text to gSession.listBuf for NLST/LIST output                     //
 ///////////////////////////////////////////////////////////////////////////////
 int listAppend(const char *chunk) {
     size_t curLen;
     size_t chunkLen;
 
-    curLen = gListLen;
+    curLen = gSession.listLen;
     chunkLen = strlen(chunk);
 
     if (curLen + chunkLen >= LIST_CAP) {
         return -1;
     } // end of if
-    memcpy(gListBuf + curLen, chunk, chunkLen);
-    gListLen = curLen + chunkLen;
-    gListBuf[gListLen] = '\0';
+    memcpy(gSession.listBuf + curLen, chunk, chunkLen);
+    gSession.listLen = curLen + chunkLen;
+    gSession.listBuf[gSession.listLen] = '\0';
     return 0;
 } // end of listAppend
 
@@ -168,7 +168,7 @@ static int nlstOptionHasHidden(const char *option) {
 // Input: char *option -> "-a", "-l", "-al" or NULL,                         //
 //        char *pathArg -> path or NULL for "."                              //
 // Output: int - 0 ok, -1 fail                                               //
-// Purpose: Build NLST/LIST listing into gListBuf                            //
+// Purpose: Build NLST/LIST listing into gSession.listBuf                            //
 ///////////////////////////////////////////////////////////////////////////////
 int execNlst(char *option, char *pathArg) {
     DIR *dp;
@@ -356,8 +356,8 @@ int execDirListXfer(int connfd, char *option, char *path, int isList) {
         } // end of if
     } // end of if
 
-    if (gListLen > 0) {
-        if (writeFull(gDataConnfd, gListBuf, gListLen) < 0) {
+    if (gSession.listLen > 0) {
+        if (writeFull(gSession.dataConnfd, gSession.listBuf, gSession.listLen) < 0) {
             closeDataConn();
             return sendReply(connfd, 550, "Failed transmission.");
         } // end of if

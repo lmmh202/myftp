@@ -10,7 +10,7 @@ int execSize(int connfd, const char *name) {
     if (name == NULL) {
         return sendReply(connfd, 501, "File name is required.");
     } // end of if
-    if (gTransferType != 'I') {
+    if (gSession.transferType != 'I') {
         return sendReply(connfd, 550, "SIZE requires binary mode.");
     } // end of if
     if (stat(name, &st) < 0 || !S_ISREG(st.st_mode)) {
@@ -58,13 +58,13 @@ int execType(int connfd, char *typeArg) {
 
     if (typeArg[0] == 'I' || strcmp(typeArg, "BINARY") == 0 ||
         strcmp(typeArg, "binary") == 0) {
-        gTransferType = 'I';
+        gSession.transferType = 'I';
         return sendReply(connfd, 201, "Type set to I.");
     } // end of if
 
     if (typeArg[0] == 'A' || strcmp(typeArg, "ASCII") == 0 ||
         strcmp(typeArg, "ascii") == 0) {
-        gTransferType = 'A';
+        gSession.transferType = 'A';
         return sendReply(connfd, 201, "Type set to A.");
     } // end of if
 

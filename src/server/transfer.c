@@ -8,7 +8,7 @@ int execRest(int connfd, const char *arg) {
     char *end;
     long long offset;
 
-    if (gTransferType != 'I') {
+    if (gSession.transferType != 'I') {
         return sendReply(connfd, 504, "REST requires binary mode.");
     } // end of if
     errno = 0;
@@ -17,7 +17,7 @@ int execRest(int connfd, const char *arg) {
         return sendReply(connfd, 501, "Invalid restart offset.");
     } // end of if
 
-    gRestOffset = (off_t)offset;
+    gSession.restOffset = (off_t)offset;
     snprintf(msg, sizeof(msg), "Restarting at %lld. Send RETR or STOR.", offset);
     return sendReply(connfd, 350, msg);
 } // end of execRest
@@ -71,13 +71,13 @@ int execRetr(int connfd, char *fileName) {
         close(fd);
         return send550NotFound(connfd, fileName);
     } // end of if
-    if (gRestOffset > st.st_size) {
+    if (gSession.restOffset > st.st_size) {
         close(fd);
         return sendReply(connfd, 550, "Restart offset is beyond end of file.");
     } // end of if
-    lseek(fd, gRestOffset, SEEK_SET);
+    lseek(fd, gSession.restOffset, SEEK_SET);
 
-    if (gTransferType == 'A') {
+    if (gSession.transferType == 'A') {
         snprintf(msg, sizeof(msg),
                  "Opening ascii mode data connection for %s.", fileName);
     } else {
@@ -99,8 +99,8 @@ int execRetr(int connfd, char *fileName) {
     prevCr = 0;
 
     while ((n = read(fd, readBuf, sizeof(readBuf))) > 0) {
-        if (gTransferType == 'I') {
-            if (writeFull(gDataConnfd, readBuf, (size_t)n) < 0) {
+        if (gSession.transferType == 'I') {
+            if (writeFull(gSession.dataConnfd, readBuf, (size_t)n) < 0) {
                 close(fd);
                 closeDataConn();
                 return sendReply(connfd, 550, "Failed transmission.");
@@ -112,7 +112,7 @@ int execRetr(int connfd, char *fileName) {
 
                 if (c == '\n') {
                     if (prevCr) {
-                        if (xferWriteByte(gDataConnfd, '\n', &total) < 0) {
+                        if (xferWriteByte(gSession.dataConnfd, '\n', &total) < 0) {
                             close(fd);
                             closeDataConn();
                             return sendReply(connfd, 550,
@@ -120,8 +120,8 @@ int execRetr(int connfd, char *fileName) {
                         } // end of if
                         prevCr = 0;
                     } else {
-                        if (xferWriteByte(gDataConnfd, '\r', &total) < 0 ||
-                            xferWriteByte(gDataConnfd, '\n', &total) < 0) {
+                        if (xferWriteByte(gSession.dataConnfd, '\r', &total) < 0 ||
+                            xferWriteByte(gSession.dataConnfd, '\n', &total) < 0) {
                             close(fd);
                             closeDataConn();
                             return sendReply(connfd, 550,
@@ -129,7 +129,7 @@ int execRetr(int connfd, char *fileName) {
                         } // end of if
                     } // end of if
                 } else if (c == '\r') {
-                    if (xferWriteByte(gDataConnfd, '\r', &total) < 0) {
+                    if (xferWriteByte(gSession.dataConnfd, '\r', &total) < 0) {
                         close(fd);
                         closeDataConn();
                         return sendReply(connfd, 550, "Failed transmission.");
@@ -137,7 +137,7 @@ int execRetr(int connfd, char *fileName) {
                     prevCr = 1;
                 } else {
                     if (prevCr) {
-                        if (xferWriteByte(gDataConnfd, '\r', &total) < 0) {
+                        if (xferWriteByte(gSession.dataConnfd, '\r', &total) < 0) {
                             close(fd);
                             closeDataConn();
                             return sendReply(connfd, 550,
@@ -145,7 +145,7 @@ int execRetr(int connfd, char *fileName) {
                         } // end of if
                         prevCr = 0;
                     } // end of if
-                    if (xferWriteByte(gDataConnfd, c, &total) < 0) {
+                    if (xferWriteByte(gSession.dataConnfd, c, &total) < 0) {
                         close(fd);
                         closeDataConn();
                         return sendReply(connfd, 550, "Failed transmission.");
@@ -155,8 +155,8 @@ int execRetr(int connfd, char *fileName) {
         } // end of if
     } // end of while
 
-    if (gTransferType == 'A' && prevCr) {
-        if (xferWriteByte(gDataConnfd, '\r', &total) < 0) {
+    if (gSession.transferType == 'A' && prevCr) {
+        if (xferWriteByte(gSession.dataConnfd, '\r', &total) < 0) {
             close(fd);
             closeDataConn();
             return sendReply(connfd, 550, "Failed transmission.");
@@ -196,7 +196,7 @@ int execStor(int connfd, char *fileName, int append) {
         return sendReply(connfd, 425, "Use PORT or PASV first.");
     } // end of if
 
-    if (gTransferType == 'A') {
+    if (gSession.transferType == 'A') {
         // if ascii mode, set file mode to 644
         fmode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
     } else {
@@ -205,7 +205,7 @@ int execStor(int connfd, char *fileName, int append) {
     } // end of if
 
     flags = O_RDWR | O_CREAT;
-    if (!append && gRestOffset == 0) {
+    if (!append && gSession.restOffset == 0) {
         flags |= O_TRUNC;
     } // end of if
     fd = open(fileName, flags, fmode);
@@ -213,26 +213,26 @@ int execStor(int connfd, char *fileName, int append) {
         return send550NotFound(connfd, fileName);
     } // end of if
 
-    if (append || gRestOffset > 0) {
+    if (append || gSession.restOffset > 0) {
         if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
             close(fd);
             return send550NotFound(connfd, fileName);
         } // end of if
         if (append) {
             lseek(fd, 0, SEEK_END);
-        } else if (gRestOffset > st.st_size) {
+        } else if (gSession.restOffset > st.st_size) {
             close(fd);
             return sendReply(connfd, 550, "Restart offset is beyond end of file.");
         } else {
-            if (ftruncate(fd, gRestOffset) < 0) { // drop stale bytes after the marker
+            if (ftruncate(fd, gSession.restOffset) < 0) { // drop stale bytes after the marker
                 close(fd);
                 return sendReply(connfd, 550, "Failed transmission.");
             } // end of if
-            lseek(fd, gRestOffset, SEEK_SET);
+            lseek(fd, gSession.restOffset, SEEK_SET);
         } // end of if
     } // end of if
 
-    if (gTransferType == 'A') {
+    if (gSession.transferType == 'A') {
         snprintf(msg, sizeof(msg),
                  "Opening ascii mode data connection for %s.", fileName);
     } else {
@@ -254,8 +254,8 @@ int execStor(int connfd, char *fileName, int append) {
     pendingCr = 0;
 
     // read data from data channel
-    while ((n = read(gDataConnfd, readBuf, sizeof(readBuf))) > 0) {
-        if (gTransferType == 'I') {
+    while ((n = read(gSession.dataConnfd, readBuf, sizeof(readBuf))) > 0) {
+        if (gSession.transferType == 'I') {
             // handle binary mode
             if (writeFull(fd, readBuf, (size_t)n) < 0) {
                 close(fd);
@@ -316,7 +316,7 @@ int execStor(int connfd, char *fileName, int append) {
         } // end of if
     } // end of while
 
-    if (gTransferType == 'A' && pendingCr) {
+    if (gSession.transferType == 'A' && pendingCr) {
         char cr = '\r';
         if (writeFull(fd, &cr, 1) < 0) {
             close(fd);

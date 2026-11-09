@@ -29,7 +29,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ### Server
 
-- The server `fork`s per connection, and each child handles one session. Session state lives in the `g*` globals declared in `src/server/session.h`; because each session is its own process, there is no locking.
+- The server `fork`s per connection, and each child handles one session. Per-session state lives in the single `gSession` (`struct session` in `src/server/session.h`); because each session is its own process, there is no locking. Only `gListenfd` and `gLogPath` are process-wide.
 - Commands flow from `processClientSession` (`session.c`, line-based reads) to `handleAuthCmd` (`auth.c`) before login or `dispatchFtpCmd` (`session.c`) after login, then to the `exec*` functions in the per-area modules.
 - `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` is the directory to change into after login, and `logfile` is written next to the `srv` binary.
 

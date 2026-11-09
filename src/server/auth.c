@@ -239,29 +239,29 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
 
     if (strcmp(cmd, "USER") == 0) {
         if (arg1 == NULL || strlen(arg1) == 0) {
-            gAuthFailCount++;
-            if (gAuthFailCount >= 3) {
+            gSession.authFailCount++;
+            if (gSession.authFailCount >= 3) {
                 sendReply(connfd, 530, "Failed to log-in");
-                logClient(gClientUser, "LOG_FAIL");
+                logClient(gSession.clientUser, "LOG_FAIL");
                 return -1;
             } // end of if
             sendReply(connfd, 430, "Invalid username or password");
         } else {
             strncpy(pendingUser, arg1, USER_NAME_LEN - 1);
             pendingUser[USER_NAME_LEN - 1] = '\0';
-            strncpy(gClientUser, pendingUser, USER_NAME_LEN - 1);
-            gClientUser[USER_NAME_LEN - 1] = '\0';
+            strncpy(gSession.clientUser, pendingUser, USER_NAME_LEN - 1);
+            gSession.clientUser[USER_NAME_LEN - 1] = '\0';
 
             if (userExists(pendingUser)) {
-                gAuthFailCount = 0;         // if user exists, reset fail count
+                gSession.authFailCount = 0;         // if user exists, reset fail count
                 snprintf(msg, sizeof(msg), "Password is required for %s.",
                          pendingUser);
                 sendReply(connfd, 331, msg);
             } else {
-                gAuthFailCount++;           // if user does not exist, increment fail count
-                if (gAuthFailCount >= 3) {
+                gSession.authFailCount++;           // if user does not exist, increment fail count
+                if (gSession.authFailCount >= 3) {
                     sendReply(connfd, 530, "Failed to log-in");
-                    logClient(gClientUser, "LOG_FAIL");
+                    logClient(gSession.clientUser, "LOG_FAIL");
                     return -1;
                 } // end of if
                 sendReply(connfd, 430, "Invalid username or password");
@@ -275,26 +275,26 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
             arg1 = "";
         } // end of if
 
-        if (userMatch(gClientUser, arg1) == 1) {
+        if (userMatch(gSession.clientUser, arg1) == 1) {
             const char *root = getenv("MYFTP_ROOT");
 
             if (root != NULL && chdir(root) < 0) {
                 sendReply(connfd, 530, "Failed to log-in");
-                logClient(gClientUser, "LOG_FAIL");
+                logClient(gSession.clientUser, "LOG_FAIL");
                 return -1;
             } // end of if
-            snprintf(msg, sizeof(msg), "User %s logged in.", gClientUser);
+            snprintf(msg, sizeof(msg), "User %s logged in.", gSession.clientUser);
             sendReply(connfd, 230, msg);
-            logClient(gClientUser, "LOG_IN");
-            gLoggedIn = 1;
-            gSessionStart = time(NULL);
+            logClient(gSession.clientUser, "LOG_IN");
+            gSession.loggedIn = 1;
+            gSession.sessionStart = time(NULL);
             return 1;
         } // end of if
 
-        gAuthFailCount++;
-        if (gAuthFailCount >= 3) {
+        gSession.authFailCount++;
+        if (gSession.authFailCount >= 3) {
             sendReply(connfd, 530, "Failed to log-in");
-            logClient(gClientUser, "LOG_FAIL");
+            logClient(gSession.clientUser, "LOG_FAIL");
             return -1;
         } // end of if
         sendReply(connfd, 430, "Invalid username or password");
