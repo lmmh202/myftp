@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-An FTP server (`srv.c`) and client (`cli.c`) written using only C and the POSIX socket API. Each is a single source file with no external libraries.
+An FTP server (`src/server/`) and client (`src/client/`) written using only C and the POSIX socket API, with no external libraries. Both link the helpers in `src/common/`. `make` writes objects to `build/` and the `srv` and `cli` binaries to the repository root, where the tests and `logfile` path expect them.
 
 ## Commands
 
@@ -29,13 +29,13 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ### Server
 
-- The server `fork`s per connection, and each child handles one session. Session state lives in the `g*` globals at the top of `srv.c`; because each session is its own process, there is no locking.
-- Commands flow from `processClientSession` (line-based reads) to `handleAuthCmd` before login or `dispatchFtpCmd` after login, then to the individual `exec*` functions.
+- The server `fork`s per connection, and each child handles one session. Session state lives in the `g*` globals declared in `src/server/session.h`; because each session is its own process, there is no locking.
+- Commands flow from `processClientSession` (`session.c`, line-based reads) to `handleAuthCmd` (`auth.c`) before login or `dispatchFtpCmd` (`session.c`) after login, then to the `exec*` functions in the per-area modules.
 - `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` is the directory to change into after login, and `logfile` is written next to the `srv` binary.
 
 ### Client
 
-- `dispatchUserCmd` routes user commands to the `handle*` functions.
+- `dispatchUserCmd` (`commands.c`) routes user commands to the `handle*` functions. Shared declarations and state are in `src/client/control.h`.
 - Passive mode is the default. The client connects to the peer address of the control connection rather than the IP in the `PASV` reply (for NAT and Docker).
 
 ### Tests
