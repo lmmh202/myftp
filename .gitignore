@@ -3,3 +3,4 @@ cli
 logfile
 __pycache__/
 *.dSYM/
+build/
