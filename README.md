@@ -1,0 +1,92 @@
+# myftp
+
+C와 POSIX 소켓 API만으로 작성한 FTP 서버와 클라이언트입니다. 외부 라이브러리 없이 동작하며 `curl`, Python `ftplib` 같은 표준 클라이언트와 호환됩니다.
+
+시스템 프로그래밍 수업 과제로 만든 FTP 구현을 확장한 프로젝트입니다.
+
+## 주요 기능
+
+- 클라이언트마다 프로세스를 `fork`하는 동시 접속 서버
+- Active(`PORT`), Passive(`PASV`, `EPSV`) 데이터 채널
+- `REST` / `APPE` 기반 다운로드·업로드 이어받기
+- `SIZE`, `MDTM`, `FEAT`, `NOOP`, `SYST`
+- ASCII/Binary 전송, 디렉터리 조작, IP 접근 제어, 세션 로그
+- Linux와 macOS 빌드, Docker 데모
+
+## 빠른 시작
+
+```sh
+make
+./srv 2121            # 터미널 1
+./cli 127.0.0.1 2121  # 터미널 2 (demo / demo123)
+```
+
+```text
+ftp> size blob.bin
+ftp> reget blob.bin   # 로컬 파일 크기부터 이어서 다운로드
+ftp> reput blob.bin   # 서버 파일 크기부터 이어서 업로드
+ftp> passive off      # PORT 방식으로 전환
+```
+
+Docker로 실행한 뒤 표준 클라이언트로 접속할 수 있습니다.
+
+```sh
+docker compose up --build
+curl -u demo:demo123 ftp://127.0.0.1:2121/hello.txt
+curl -u demo:demo123 -C - -o hello.txt ftp://127.0.0.1:2121/hello.txt
+```
+
+## 동작 구조
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server (forked child)
+    C->>S: PASV
+    S-->>C: 227 (h1,h2,h3,h4,p1,p2)
+    C->>S: 데이터 포트에 TCP 연결
+    C->>S: REST 50000
+    S-->>C: 350 Restarting at 50000
+    C->>S: RETR blob.bin
+    S-->>C: 150 Opening data connection
+    S->>C: 오프셋 이후 데이터 (데이터 채널)
+    S-->>C: 226 Complete transmission
+```
+
+구현에서 신경 쓴 부분은 다음과 같습니다.
+
+- 전송이 끊겨도 `SIGPIPE`로 세션이 종료되지 않고 `550`을 응답합니다.
+- Passive 포트에는 제어 연결과 같은 IP의 클라이언트만 연결할 수 있습니다.
+- 데이터 채널과 `REST` 오프셋은 한 번의 전송에만 적용됩니다.
+- `STOR` 이어쓰기는 오프셋 뒤에 남은 오래된 데이터를 잘라냅니다.
+- 미구현 명령에는 `502`로 응답해 클라이언트가 멈추지 않습니다.
+- 로그에 비밀번호를 기록하지 않습니다.
+
+## 설정
+
+서버는 실행 디렉터리의 `passwd`, `access.txt`, `motd`를 읽습니다.
+
+| 환경 변수 | 설명 |
+| --- | --- |
+| `MYFTP_ROOT` | 로그인 후 이동할 디렉터리 |
+| `MYFTP_PASV_MIN`, `MYFTP_PASV_MAX` | Passive 포트 범위 |
+| `MYFTP_PASV_ADDR` | `PASV` 응답에 알릴 IPv4 주소 (NAT, Docker) |
+
+## 테스트
+
+```sh
+make test
+```
+
+실제 서버를 띄워 `ftplib`, `curl`, 자체 클라이언트로 검증하는 종단 간 테스트 34개가 있습니다. 바이트 단위 무결성, 세 가지 데이터 채널 방식, 이어받기 경계값, 동시 접속, 전송 중단을 확인합니다.
+
+## 한계
+
+학습용 구현이므로 인터넷에 공개된 환경에서 운영하면 안 됩니다.
+
+- 통신이 암호화되지 않습니다 (TLS 미지원).
+- 비밀번호를 `passwd`에 평문으로 저장합니다.
+- `MYFTP_ROOT`는 시작 위치일 뿐이며 `..`로 벗어날 수 있습니다 (chroot 미적용).
+- `PORT`의 대상 주소를 검증하지 않아 FTP bounce에 노출됩니다.
+- IPv4만 지원하고 공백이 포함된 파일 이름은 처리하지 않습니다.
+- 디렉터리 목록은 항목 1024개, 약 64KB로 제한됩니다.

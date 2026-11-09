@@ -1,0 +1,361 @@
+"""End-to-end tests: run the real server and talk to it over TCP."""
+import ftplib
+import hashlib
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRV = os.path.join(ROOT, "srv")
+CLI = os.path.join(ROOT, "cli")
+HOST = "127.0.0.1"
+USER, PASSWORD = "demo", "demo123"
+PAYLOAD = os.urandom(300_000) + b"\r\n\n\r\x00" * 100
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind((HOST, 0))
+        return s.getsockname()[1]
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class FtpTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="myftp-")
+        self.conf = os.path.join(self.tmp, "conf")
+        self.data = os.path.join(self.tmp, "data")
+        self.local = os.path.join(self.tmp, "local")
+        for d in (self.conf, self.data, self.local):
+            os.mkdir(d)
+        for name in ("passwd", "access.txt", "motd"):
+            shutil.copy(os.path.join(ROOT, name), self.conf)
+        with open(self.path("blob.bin"), "wb") as f:
+            f.write(PAYLOAD)
+
+        for _ in range(5):
+            if self.start_server():
+                return
+        self.fail("server did not start")
+
+    def start_server(self):
+        # free_port() can race with other sockets, so retry if bind() fails.
+        self.port = free_port()
+        env = dict(os.environ, MYFTP_ROOT=self.data)
+        self.proc = subprocess.Popen(
+            [SRV, str(self.port)], cwd=self.conf, env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if self.proc.poll() is not None:
+                return False
+            try:
+                socket.create_connection((HOST, self.port), 0.2).close()
+                return True
+            except OSError:
+                time.sleep(0.05)
+        self.proc.kill()
+        self.proc.wait()
+        return False
+
+    def tearDown(self):
+        self.proc.terminate()
+        self.proc.wait()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def path(self, name):
+        return os.path.join(self.data, name)
+
+    def read(self, name):
+        with open(self.path(name), "rb") as f:
+            return f.read()
+
+    def login(self, passive=True):
+        ftp = ftplib.FTP(timeout=15)
+        ftp.connect(HOST, self.port)
+        ftp.login(USER, PASSWORD)
+        ftp.set_pasv(passive)
+        self.addCleanup(ftp.close)
+        return ftp
+
+    def fetch(self, ftp, name, rest=None):
+        chunks = []
+        ftp.retrbinary(f"RETR {name}", chunks.append, rest=rest)
+        return b"".join(chunks)
+
+
+class DataChannelTests(FtpTestCase):
+    def test_passive_download_is_byte_exact(self):
+        self.assertEqual(sha(self.fetch(self.login(), "blob.bin")), sha(PAYLOAD))
+
+    def test_active_download_is_byte_exact(self):
+        self.assertEqual(sha(self.fetch(self.login(False), "blob.bin")), sha(PAYLOAD))
+
+    def test_extended_passive(self):
+        ftp = self.login()
+        resp = ftp.sendcmd("EPSV")
+        self.assertTrue(resp.startswith("229"), resp)
+        port = int(re.search(r"\(\|\|\|(\d+)\|\)", resp).group(1))
+        with socket.create_connection((HOST, port), 5) as data:
+            ftp.sendcmd("TYPE I")
+            ftp.putcmd("RETR blob.bin")
+            self.assertTrue(ftp.getresp().startswith("150"))
+            received = bytearray()
+            while chunk := data.recv(65536):
+                received += chunk
+        self.assertTrue(ftp.getresp().startswith("226"))
+        self.assertEqual(bytes(received), PAYLOAD)
+
+    def test_passive_listing(self):
+        lines = []
+        ftp = self.login()
+        ftp.retrlines("NLST", lines.append)
+        self.assertIn("blob.bin", lines)
+
+    def test_upload_round_trip(self):
+        src = os.path.join(self.local, "up.bin")
+        with open(src, "wb") as f:
+            f.write(PAYLOAD)
+        ftp = self.login()
+        with open(src, "rb") as f:
+            ftp.storbinary("STOR up.bin", f)
+        self.assertEqual(self.read("up.bin"), PAYLOAD)
+
+    def test_transfer_without_data_channel_is_rejected(self):
+        with self.assertRaises(ftplib.error_temp) as ctx:
+            self.login().sendcmd("RETR blob.bin")
+        self.assertTrue(str(ctx.exception).startswith("425"))
+
+    def test_session_survives_aborted_transfer(self):
+        with open(self.path("big.bin"), "wb") as f:
+            f.write(b"x" * 30_000_000)
+        ftp = self.login()
+        ftp.sendcmd("TYPE I")
+        conn = ftp.transfercmd("RETR big.bin")
+        conn.recv(1024)
+        conn.close()
+        with self.assertRaises(ftplib.error_perm) as ctx:
+            ftp.getresp()
+        self.assertTrue(str(ctx.exception).startswith("550"))
+        self.assertEqual(ftp.sendcmd("NOOP")[:3], "200")
+
+    def test_concurrent_clients(self):
+        results = []
+
+        def worker():
+            ftp = self.login()
+            results.append(self.fetch(ftp, "blob.bin"))
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(results), 8)
+        self.assertTrue(all(r == PAYLOAD for r in results))
+
+
+class RestartTests(FtpTestCase):
+    def test_retr_from_offset(self):
+        self.assertEqual(self.fetch(self.login(), "blob.bin", rest=123_456), PAYLOAD[123_456:])
+
+    def test_retr_at_end_is_empty(self):
+        self.assertEqual(self.fetch(self.login(), "blob.bin", rest=len(PAYLOAD)), b"")
+
+    def test_retr_beyond_end_fails(self):
+        with self.assertRaises(ftplib.error_perm):
+            self.fetch(self.login(), "blob.bin", rest=len(PAYLOAD) + 1)
+
+    def test_stor_resume_replaces_tail(self):
+        with open(self.path("part.bin"), "wb") as f:
+            f.write(PAYLOAD[:1000] + b"STALE" * 100)
+        src = os.path.join(self.local, "part.bin")
+        with open(src, "wb") as f:
+            f.write(PAYLOAD[1000:])
+        with open(src, "rb") as f:
+            self.login().storbinary("STOR part.bin", f, rest=1000)
+        self.assertEqual(self.read("part.bin"), PAYLOAD)
+
+    def test_appe_appends(self):
+        with open(self.path("log.txt"), "wb") as f:
+            f.write(b"one")
+        src = os.path.join(self.local, "more")
+        with open(src, "wb") as f:
+            f.write(b"two")
+        with open(src, "rb") as f:
+            self.login().storbinary("APPE log.txt", f)
+        self.assertEqual(self.read("log.txt"), b"onetwo")
+
+    def test_rest_is_cleared_by_other_commands(self):
+        ftp = self.login()
+        ftp.sendcmd("TYPE I")
+        self.assertEqual(ftp.sendcmd("REST 100")[:3], "350")
+        ftp.sendcmd("NOOP")
+        self.assertEqual(self.fetch(ftp, "blob.bin"), PAYLOAD)
+
+    def test_rest_is_single_use(self):
+        ftp = self.login()
+        self.assertEqual(self.fetch(ftp, "blob.bin", rest=10), PAYLOAD[10:])
+        self.assertEqual(self.fetch(ftp, "blob.bin"), PAYLOAD)
+
+    def test_rest_rejects_garbage_and_ascii(self):
+        ftp = self.login()
+        ftp.sendcmd("TYPE I")
+        for bad in ("REST abc", "REST -1", "REST 12x", "REST"):
+            with self.assertRaises(ftplib.error_perm):
+                ftp.sendcmd(bad)
+        ftp.sendcmd("TYPE A")
+        with self.assertRaises(ftplib.error_perm):
+            ftp.sendcmd("REST 5")
+
+
+class MetadataTests(FtpTestCase):
+    def test_size(self):
+        ftp = self.login()
+        ftp.sendcmd("TYPE I")
+        self.assertEqual(ftp.size("blob.bin"), len(PAYLOAD))
+
+    def test_size_missing_file(self):
+        ftp = self.login()
+        ftp.sendcmd("TYPE I")
+        with self.assertRaises(ftplib.error_perm):
+            ftp.size("nope")
+
+    def test_mdtm_is_utc(self):
+        os.utime(self.path("blob.bin"), (1_700_000_000, 1_700_000_000))
+        self.assertEqual(self.login().sendcmd("MDTM blob.bin"), "213 20231114221320")
+
+    def test_feat_advertises_extensions(self):
+        feat = self.login().sendcmd("FEAT")
+        for name in ("EPSV", "PASV", "MDTM", "REST STREAM", "SIZE"):
+            self.assertIn(name, feat)
+
+    def test_unknown_command_gets_a_reply(self):
+        with self.assertRaises(ftplib.error_perm) as ctx:
+            self.login().sendcmd("XYZZY")
+        self.assertTrue(str(ctx.exception).startswith("502"))
+
+    def test_password_is_not_logged(self):
+        self.login().quit()
+        logs = [os.path.join(d, "logfile") for d in (self.conf, ROOT)]
+        text = ""
+        for log in logs:
+            if os.path.exists(log):
+                with open(log) as f:
+                    text += f.read()
+        self.assertIn("PASS ****", text)
+        self.assertNotIn(PASSWORD, text)
+
+
+class BundledClientTests(FtpTestCase):
+    def run_cli(self, *commands):
+        script = "\n".join([USER, PASSWORD, *commands, "quit", ""])
+        done = subprocess.run(
+            [CLI, HOST, str(self.port)], input=script, cwd=self.local,
+            capture_output=True, text=True, errors="replace", timeout=30)
+        return done.stdout + done.stderr
+
+    def local_bytes(self, name):
+        with open(os.path.join(self.local, name), "rb") as f:
+            return f.read()
+
+    def test_get_passive_then_active(self):
+        out = self.run_cli("get blob.bin", "passive off", "get blob.bin")
+        self.assertIn("PASV", out)
+        self.assertIn("PORT ", out)
+        self.assertEqual(self.local_bytes("blob.bin"), PAYLOAD)
+
+    def test_reget_continues_partial_download(self):
+        with open(os.path.join(self.local, "blob.bin"), "wb") as f:
+            f.write(PAYLOAD[:50_000])
+        out = self.run_cli("reget blob.bin")
+        self.assertIn("REST 50000", out)
+        self.assertIn(f"OK. {len(PAYLOAD) - 50_000} bytes", out)
+        self.assertEqual(self.local_bytes("blob.bin"), PAYLOAD)
+
+    def test_reget_active_mode(self):
+        with open(os.path.join(self.local, "blob.bin"), "wb") as f:
+            f.write(PAYLOAD[:7])
+        self.run_cli("passive off", "reget blob.bin")
+        self.assertEqual(self.local_bytes("blob.bin"), PAYLOAD)
+
+    def test_reget_complete_file_transfers_nothing(self):
+        shutil.copy(self.path("blob.bin"), self.local)
+        out = self.run_cli("reget blob.bin")
+        self.assertIn("Already complete.", out)
+        self.assertNotIn("RETR", out)
+
+    def test_reput_continues_partial_upload(self):
+        with open(os.path.join(self.local, "up.bin"), "wb") as f:
+            f.write(PAYLOAD)
+        with open(self.path("up.bin"), "wb") as f:
+            f.write(PAYLOAD[:50_000])
+        out = self.run_cli("reput up.bin")
+        self.assertIn("REST 50000", out)
+        self.assertEqual(self.read("up.bin"), PAYLOAD)
+
+    def test_size_and_modtime(self):
+        os.utime(self.path("blob.bin"), (1_700_000_000, 1_700_000_000))
+        out = self.run_cli("size blob.bin", "modtime blob.bin")
+        self.assertIn(f"213 {len(PAYLOAD)}", out)
+        self.assertIn("213 20231114221320", out)
+
+
+@unittest.skipUnless(shutil.which("curl"), "curl is not installed")
+class CurlInteropTests(FtpTestCase):
+    def curl(self, *args):
+        url = f"ftp://{HOST}:{self.port}/"
+        return subprocess.run(
+            ["curl", "-sS", "--max-time", "20", "-u", f"{USER}:{PASSWORD}", *args[1:], url + args[0]],
+            capture_output=True, cwd=self.local)
+
+    def assert_download(self, *flags):
+        out = os.path.join(self.local, "out.bin")
+        done = self.curl("blob.bin", "-o", out, *flags)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(out, "rb") as f:
+            self.assertEqual(f.read(), PAYLOAD)
+
+    def test_epsv_download(self):
+        self.assert_download()
+
+    def test_pasv_download(self):
+        self.assert_download("--disable-epsv")
+
+    def test_active_download(self):
+        self.assert_download("-P", HOST)
+
+    def test_resume_download(self):
+        with open(os.path.join(self.local, "out.bin"), "wb") as f:
+            f.write(PAYLOAD[:12_345])
+        self.assert_download("-C", "-")
+
+    def test_upload(self):
+        src = os.path.join(self.local, "src.bin")
+        with open(src, "wb") as f:
+            f.write(PAYLOAD)
+        done = self.curl("up.bin", "-T", src)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.read("up.bin"), PAYLOAD)
+
+    def test_resume_upload(self):
+        src = os.path.join(self.local, "src.bin")
+        with open(src, "wb") as f:
+            f.write(PAYLOAD)
+        with open(self.path("up.bin"), "wb") as f:
+            f.write(PAYLOAD[:9_999])
+        done = self.curl("up.bin", "-T", src, "-C", "-")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.read("up.bin"), PAYLOAD)
+
+
+if __name__ == "__main__":
+    unittest.main()
