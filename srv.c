@@ -82,7 +82,9 @@ int writeFull(int fd, const void *buf, size_t len) {
 // Purpose: Write full string to fd with write()                             //
 ///////////////////////////////////////////////////////////////////////////////
 void writeStrFd(int fd, const char *s) {
-    write(fd, s, strlen(s));
+    if (write(fd, s, strlen(s)) < 0) {
+        return;                      // diagnostics are best-effort
+    } // end of if
 } // end of writeStrFd
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1662,7 +1664,10 @@ int execStor(int connfd, char *fileName, int append) {
             close(fd);
             return sendReply(connfd, 550, "Restart offset is beyond end of file.");
         } else {
-            ftruncate(fd, gRestOffset); // drop stale bytes after the marker
+            if (ftruncate(fd, gRestOffset) < 0) { // drop stale bytes after the marker
+                close(fd);
+                return sendReply(connfd, 550, "Failed transmission.");
+            } // end of if
             lseek(fd, gRestOffset, SEEK_SET);
         } // end of if
     } // end of if

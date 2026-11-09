@@ -35,7 +35,9 @@ volatile sig_atomic_t gSigint = 0;   // set by SIGINT handler
 // Purpose: Write message to stderr with write()                             //
 ///////////////////////////////////////////////////////////////////////////////
 void writeError(const char *msg) {
-    write(STDERR_FILENO, msg, strlen(msg));
+    if (write(STDERR_FILENO, msg, strlen(msg)) < 0) {
+        return;                      // terminal output is best-effort
+    } // end of if
 } // end of writeError
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -46,7 +48,9 @@ void writeError(const char *msg) {
 // Purpose: Write full string to stdout                                      //
 ///////////////////////////////////////////////////////////////////////////////
 void writeStr(const char *msg) {
-    write(STDOUT_FILENO, msg, strlen(msg));
+    if (write(STDOUT_FILENO, msg, strlen(msg)) < 0) {
+        return;                      // terminal output is best-effort
+    } // end of if
 } // end of writeStr
 
 ///////////////////////////////////////////////////////////////////////////////
