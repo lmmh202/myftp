@@ -1,0 +1,62 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Overview
+
+An FTP server (`srv.c`) and client (`cli.c`) written using only C and the POSIX socket API. Each is a single source file with no external libraries.
+
+## Commands
+
+```sh
+make                # build srv and cli
+make test           # build, then run the full end-to-end test suite
+make clean
+
+# Run a single test (srv and cli must already be built)
+python3 -m unittest discover -s tests -k test_name -v
+
+# Build with the same flags as CI
+make clean && make CFLAGS="-O1 -g -Wall -Wextra -Werror -std=gnu11 -fsanitize=address,undefined"
+
+# Docker demo (demo / demo123, port 2121, passive ports 30000-30009)
+docker compose up --build
+```
+
+CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an error where macOS clang does not, so also build in a Linux container (`ubuntu:latest`) before pushing.
+
+## Architecture
+
+### Server
+
+- The server `fork`s per connection, and each child handles one session. Session state lives in the `g*` globals at the top of `srv.c`; because each session is its own process, there is no locking.
+- Commands flow from `processClientSession` (line-based reads) to `handleAuthCmd` before login or `dispatchFtpCmd` after login, then to the individual `exec*` functions.
+- `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` is the directory to change into after login, and `logfile` is written next to the `srv` binary.
+
+### Client
+
+- `dispatchUserCmd` routes user commands to the `handle*` functions.
+- Passive mode is the default. The client connects to the peer address of the control connection rather than the IP in the `PASV` reply (for NAT and Docker).
+
+### Tests
+
+`tests/test_ftp.py` starts the real `srv` and verifies it over TCP. `FtpTestCase` creates a temporary directory with the config files and data root for each test and starts the server on a free port, so new tests should inherit from it.
+
+## Protocol behavior rules
+
+- Unimplemented commands must get a `502` reply. Without a reply, clients hang.
+- The `REST` offset survives `PORT`/`PASV`/`EPSV` and is cleared by any other command. The logic is `keepsRest` in `dispatchFtpCmd`.
+- `NLST` sends one name per line, per the RFC. Standard clients depend on this, so do not output multiple columns.
+- When adding a command, register it in `dispatchFtpCmd`, and update the `FEAT` reply and `keepsRest` if needed.
+
+## Scope
+
+Security hardening, client UX, and TLS are out of scope. If behavior changes, keep the "한계" (limitations) section of the README accurate.
+
+Check the course's rules on publishing assignments before making this repository public.
+
+## Working rules
+
+- Commit messages use the `feat:`, `fix:`, and `docs:` prefixes.
+- Do not add `Co-authored-by` trailers.
+- Reply in Korean in at most 3 lines; if a reply needs to be longer, ask first.
