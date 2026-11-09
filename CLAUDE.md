@@ -57,6 +57,6 @@ Check the course's rules on publishing assignments before making this repository
 
 ## Working rules
 
-- Commit messages use the `feat:`, `fix:`, and `docs:` prefixes.
+- Commit messages use the `feat:`, `fix:`, `refactor:`, and `docs:` prefixes.
 - Do not add `Co-authored-by` trailers.
 - Reply in Korean in at most 3 lines; if a reply needs to be longer, ask first.
