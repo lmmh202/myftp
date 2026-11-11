@@ -51,7 +51,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ## Scope
 
-Security hardening, client UX, and TLS are out of scope. If behavior changes, keep the "한계" (limitations) section of the README accurate.
+Security hardening is in scope so the server can run as a public read-only demo: confining paths to `MYFTP_ROOT`, rejecting FTP bounce in `PORT`, a read-only mode, and connection and idle limits. Password hashing, client UX, and TLS are out of scope. When a change lands, update the "한계" (limitations) section of the README in the same commit so it stays accurate.
 
 Check the course's rules on publishing assignments before making this repository public.
 
