@@ -162,10 +162,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080  # 0 lets the OS choose
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     server.daemon_threads = True
-    sys.stderr.write(f"myftp-web on :{port}, sandboxes in {SESSIONS}\n")
+    sys.stderr.write(f"myftp-web listening on :{server.server_address[1]}, sandboxes in {SESSIONS}\n")
     server.serve_forever()
 
 

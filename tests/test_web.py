@@ -3,15 +3,15 @@ import io
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
 import urllib.request
 
-from test_ftp import HOST, PAYLOAD, ROOT, FtpTestCase, free_port
+from test_ftp import HOST, PAYLOAD, ROOT, FtpTestCase
 
 VIEWER = os.path.join(ROOT, "web", "viewer.py")
 TOKEN = "0123456789abcdef0123456789abcdef"
@@ -19,27 +19,35 @@ TOKEN = "0123456789abcdef0123456789abcdef"
 
 class ViewerMixin:
     def start_viewer(self, sessions):
-        self.web_port = free_port()
+        # Port 0: the viewer binds a free port itself and logs it, so nothing can race for it.
+        fd, self.viewer_log_path = tempfile.mkstemp(prefix="myftp-web-", suffix=".log")
+        self.addCleanup(os.remove, self.viewer_log_path)
         env = dict(os.environ, MYFTP_SANDBOX=sessions)
-        self.viewer = subprocess.Popen(
-            [sys.executable, VIEWER, str(self.web_port)], env=env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        with os.fdopen(fd, "wb") as log:
+            self.viewer = subprocess.Popen(
+                [sys.executable, VIEWER, "0"], env=env,
+                stdout=subprocess.DEVNULL, stderr=log)
         self.addCleanup(self.stop_viewer)
-        for _ in range(100):
-            try:
-                socket.create_connection((HOST, self.web_port), 0.2).close()
+        for _ in range(200):
+            m = re.search(r"listening on :(\d+)", self.read_viewer_log())
+            if m:
+                self.web_port = int(m.group(1))
                 return
-            except OSError:
-                time.sleep(0.05)
-        self.fail("viewer did not start")
+            if self.viewer.poll() is not None:
+                break
+            time.sleep(0.05)
+        self.fail(f"viewer did not start (exit {self.viewer.poll()}):\n{self.read_viewer_log()}")
+
+    def read_viewer_log(self):
+        with open(self.viewer_log_path, errors="replace") as f:
+            return f.read()
 
     def stop_viewer(self):
         """Stop the viewer (idempotent) and keep its log in self.viewer_log."""
-        if self.viewer.returncode is None:
+        if self.viewer.poll() is None:
             self.viewer.terminate()
             self.viewer.wait()
-            self.viewer_log = self.viewer.stderr.read().decode()
-            self.viewer.stderr.close()
+        self.viewer_log = self.read_viewer_log()
 
     def get(self, path):
         """Return (status, headers, body) without raising on HTTP errors."""
@@ -54,7 +62,6 @@ class ViewerMixin:
 
 class ViewerTests(ViewerMixin, unittest.TestCase):
     def setUp(self):
-        import tempfile
         import shutil
         self.tmp = tempfile.mkdtemp(prefix="myftp-web-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
