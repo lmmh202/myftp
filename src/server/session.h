@@ -30,6 +30,8 @@
 #define PASV_ACCEPT_TIMEOUT_MS 10000
 #define PATH_FOLLOW 0
 #define PATH_ENTRY 1
+#define PORT_SYNTAX (-2)
+#define PORT_REFUSED (-3)
 
 extern char gLogPath[PATH_LEN + 300];
 extern int gListenfd;

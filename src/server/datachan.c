@@ -172,9 +172,10 @@ char *convertStrToAddr(char *str, unsigned int *port) {
     char *commaTok[8];
     int tokCount;
     char *tok;
-    unsigned int pHi;
-    unsigned int pLo;
+    char *end;
+    unsigned long field[6];
     char *start;
+    int i;
 
     strncpy(workBuf, str, sizeof(workBuf) - 1);
     workBuf[sizeof(workBuf) - 1] = '\0';
@@ -194,25 +195,38 @@ char *convertStrToAddr(char *str, unsigned int *port) {
         tok = strtok(NULL, ",");
     }
 
-    if (tokCount < 6) {
-        hostIp[0] = '\0';
-        *port = 0;
+    hostIp[0] = '\0';
+    *port = 0;
+    if (tokCount != 6) {
         return hostIp;
     }
+    // Each field must be a plain decimal number from 0 to 255.
+    for (i = 0; i < 6; i++) {
+        if (commaTok[i][0] < '0' || commaTok[i][0] > '9') {
+            return hostIp;
+        }
+        field[i] = strtoul(commaTok[i], &end, 10);
+        if (*end != '\0' || field[i] > 255) {
+            return hostIp;
+        }
+    }
 
-    snprintf(hostIp, sizeof(hostIp), "%s.%s.%s.%s", commaTok[0], commaTok[1],
-             commaTok[2], commaTok[3]);
-    pHi = (unsigned int)atoi(commaTok[4]);
-    pLo = (unsigned int)atoi(commaTok[5]);
-    *port = pHi * 256U + pLo;
+    snprintf(hostIp, sizeof(hostIp), "%lu.%lu.%lu.%lu", field[0], field[1],
+             field[2], field[3]);
+    *port = (unsigned int)(field[4] * 256 + field[5]);
     return hostIp;
 }
 
-/** Connect to the client's data port for active mode. */
+/**
+ * Connect to the client's data port for active mode. Returns 0, PORT_SYNTAX
+ * for a malformed argument, PORT_REFUSED for a target other than the client
+ * itself (FTP bounce, RFC 2577), or -1 if the connection fails.
+ */
 int execPort(const char *line) {
     unsigned int dataPort;           // client data port from PORT h1,...,p1,p2
     char *hostIp;                    // client IPv4 from PORT line
     struct sockaddr_in dataAddr;
+    struct in_addr clientAddr;
     int datafd;                      // socket connected to client data port
     char work[BUF_SIZE];
 
@@ -220,8 +234,15 @@ int execPort(const char *line) {
     work[sizeof(work) - 1] = '\0';
 
     hostIp = convertStrToAddr(work, &dataPort);
-    if (hostIp[0] == '\0' || dataPort == 0) {
-        return -1;
+    if (hostIp[0] == '\0') {
+        return PORT_SYNTAX;
+    }
+
+    memset(&dataAddr, 0, sizeof(dataAddr));
+    if (inet_pton(AF_INET, hostIp, &dataAddr.sin_addr) <= 0 ||
+        inet_pton(AF_INET, gSession.clientIp, &clientAddr) <= 0 ||
+        dataAddr.sin_addr.s_addr != clientAddr.s_addr || dataPort < 1024) {
+        return PORT_REFUSED;
     }
 
     closeDataConn();
@@ -231,13 +252,8 @@ int execPort(const char *line) {
         return -1;
     }
 
-    memset(&dataAddr, 0, sizeof(dataAddr));
     dataAddr.sin_family = PF_INET;
     dataAddr.sin_port = htons((unsigned short)dataPort);
-    if (inet_pton(AF_INET, hostIp, &dataAddr.sin_addr) <= 0) {
-        close(datafd);
-        return -1;
-    }
 
     if (connect(datafd, (struct sockaddr *)&dataAddr, sizeof(dataAddr)) < 0) {
         close(datafd);

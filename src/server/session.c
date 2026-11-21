@@ -91,8 +91,14 @@ static int dispatchCmd(int connfd, char *cmd, char *arg1, char *arg2,
     }
 
     if (strcmp(cmd, "PORT") == 0) {
-        if (execPort(fullLine) == 0) {
+        int rc = execPort(fullLine);
+
+        if (rc == 0) {
             sendReply(connfd, 200, "PORT command performed successfully.");
+        } else if (rc == PORT_SYNTAX) {
+            sendReply(connfd, 501, "Syntax error in PORT arguments.");
+        } else if (rc == PORT_REFUSED) {
+            sendReply(connfd, 500, "Illegal PORT command.");
         } else {
             sendReply(connfd, 550, "Failed to access");
         }

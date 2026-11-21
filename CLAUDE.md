@@ -48,6 +48,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 - The `REST` offset survives `PORT`/`PASV`/`EPSV` and is cleared by any other command. The logic is `keepsRest` in `dispatchFtpCmd`.
 - `NLST` sends one name per line, per the RFC. Standard clients depend on this, so do not output multiple columns.
 - Every client-supplied path must go through `resolvePath` (`path.c`) before touching the file system: `PATH_FOLLOW` for reading or entering an existing path, `PATH_ENTRY` for creating, deleting or renaming the entry itself. Paths are virtual: `/` is the session root, `..` at the root stays there, and `PWD` never shows the real path.
+- `PORT` only connects back to the control connection's IP on a port of 1024 or above; anything else gets `500` without a connection attempt.
 - When adding a command, register it in `dispatchFtpCmd`, and update the `FEAT` reply and `keepsRest` if needed.
 
 ## Scope

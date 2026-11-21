@@ -315,6 +315,45 @@ class PathConfinementTests(FtpTestCase):
         self.assertEqual(os.listdir(self.path("sub")), [])
 
 
+class PortBounceTests(FtpTestCase):
+    """PORT may only point back at the client itself (RFC 2577)."""
+
+    def port_reply(self, ftp, arg):
+        try:
+            return ftp.sendcmd(f"PORT {arg}")
+        except ftplib.Error as e:
+            return str(e)
+
+    def test_refuses_other_hosts(self):
+        ftp = self.login(False)
+        for arg in ("10,0,0,1,195,80", "192,168,0,1,195,80", "127,0,0,2,195,80"):
+            self.assertTrue(self.port_reply(ftp, arg).startswith("500"), arg)
+
+    def test_refuses_privileged_ports(self):
+        ftp = self.login(False)
+        for arg in ("127,0,0,1,0,21", "127,0,0,1,0,80", "127,0,0,1,3,255"):
+            self.assertTrue(self.port_reply(ftp, arg).startswith("500"), arg)
+
+    def test_rejects_malformed_arguments(self):
+        ftp = self.login(False)
+        for arg in ("127,0,0,1,256,1", "127,0,0,1,4", "127,0,0,1,4,0,9",
+                    "127,0,0,1,-4,0", "127,0,0,1,4x,0", "1e1,0,0,1,4,0"):
+            self.assertTrue(self.port_reply(ftp, arg).startswith("501"), arg)
+
+    def test_refused_port_opens_no_channel(self):
+        ftp = self.login(False)
+        self.port_reply(ftp, "10,0,0,1,195,80")
+        with self.assertRaises(ftplib.error_temp) as ctx:
+            ftp.sendcmd("RETR blob.bin")
+        self.assertTrue(str(ctx.exception).startswith("425"))
+
+    def test_own_address_is_accepted(self):
+        with socket.create_server((HOST, 0)) as listener:
+            hi, lo = divmod(listener.getsockname()[1], 256)
+            ftp = self.login(False)
+            self.assertTrue(self.port_reply(ftp, f"127,0,0,1,{hi},{lo}").startswith("200"))
+
+
 class MetadataTests(FtpTestCase):
     def test_size(self):
         ftp = self.login()
