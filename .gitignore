@@ -4,3 +4,5 @@ logfile
 __pycache__/
 *.dSYM/
 build/
+npm/platforms/*/bin/
+*.tgz

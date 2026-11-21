@@ -1,0 +1,18 @@
+{
+  "name": "@lmmh202/ftp-linux-x64",
+  "version": "0.0.0",
+  "description": "Prebuilt myftp client for Linux x64 (static, musl). Installed by @lmmh202/ftp; not meant to be used directly.",
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "files": [
+    "bin/myftp"
+  ],
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lmmh202/myftp.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

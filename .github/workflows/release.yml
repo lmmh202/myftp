@@ -1,0 +1,66 @@
+name: release
+
+# Publishes the C client to npm as @lmmh202/ftp when a version tag is pushed:
+#   git tag v0.1.0 && git push origin v0.1.0
+# Each platform package carries one prebuilt binary; @lmmh202/ftp picks the right one at run time.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { target: darwin, os: macos-latest }
+          - { target: linux-x64, os: ubuntu-latest }
+          - { target: linux-arm64, os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.target == 'linux-arm64'
+        uses: docker/setup-qemu-action@v3
+      - run: npm/build-client.sh ${{ matrix.target }}
+      - name: Smoke test
+        run: |
+          bin=npm/platforms/ftp-${{ matrix.target }}/bin/myftp
+          case "${{ matrix.target }}" in
+            darwin) "$bin" 2>&1 | grep -q Usage ;;
+            linux-x64) docker run --rm -v "$PWD/$(dirname "$bin"):/b:ro" alpine:3.22.8 /b/myftp 2>&1 | grep -q Usage ;;
+            linux-arm64) docker run --rm --platform linux/arm64 -v "$PWD/$(dirname "$bin"):/b:ro" alpine:3.22.8 /b/myftp 2>&1 | grep -q Usage ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-${{ matrix.target }}
+          path: npm/platforms/ftp-${{ matrix.target }}/bin/myftp
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Place binaries
+        run: |
+          for target in darwin linux-x64 linux-arm64; do
+            install -D -m 0755 "artifacts/client-$target/myftp" "npm/platforms/ftp-$target/bin/myftp"
+          done
+      - name: Set version from tag
+        run: node npm/set-version.mjs "${GITHUB_REF_NAME#v}"
+      - name: Publish platform packages, then the main package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for dir in platforms/ftp-darwin platforms/ftp-linux-x64 platforms/ftp-linux-arm64 ftp; do
+            (cd "npm/$dir" && npm publish)
+          done

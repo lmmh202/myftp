@@ -1,0 +1,35 @@
+{
+  "name": "@lmmh202/ftp",
+  "version": "0.0.0",
+  "description": "Interactive client for the myftp demo server, a C FTP server. Run: npx @lmmh202/ftp",
+  "bin": {
+    "lmmh202-ftp": "bin/lmmh202-ftp.js"
+  },
+  "files": [
+    "bin/lmmh202-ftp.js",
+    "README.md"
+  ],
+  "optionalDependencies": {
+    "@lmmh202/ftp-darwin": "0.0.0",
+    "@lmmh202/ftp-linux-arm64": "0.0.0",
+    "@lmmh202/ftp-linux-x64": "0.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "ftp",
+    "ftp-client",
+    "c",
+    "demo"
+  ],
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lmmh202/myftp.git"
+  },
+  "homepage": "https://ftp.hyeong.space",
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@lmmh202/ftp-darwin",
+  "version": "0.0.0",
+  "description": "Prebuilt myftp client for macOS (universal arm64 and x64 binary). Installed by @lmmh202/ftp; not meant to be used directly.",
+  "os": ["darwin"],
+  "cpu": ["arm64", "x64"],
+  "files": [
+    "bin/myftp"
+  ],
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lmmh202/myftp.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

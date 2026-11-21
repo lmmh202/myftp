@@ -15,7 +15,9 @@
 
   <section>
     <h2>접속하기</h2>
-    <p>브라우저는 FTP를 지원하지 않으므로 터미널이나 FTP 클라이언트로 접속합니다. 계정은 <code>demo</code> / <code>demo123</code>입니다.</p>
+    <p>브라우저는 FTP를 지원하지 않으므로 터미널에서 접속합니다. 가장 쉬운 방법은 C로 만든 전용 클라이언트를 npm으로 실행하는 것입니다 (Node.js 18 이상, macOS, Linux). 데모 계정으로 자동 로그인하고 세션을 유지합니다.</p>
+    <pre><code>npx @lmmh202/ftp</code></pre>
+    <p>curl이나 FTP 클라이언트도 쓸 수 있습니다. 계정은 <code>demo</code> / <code>demo123</code>입니다.</p>
     <pre><code>curl -u demo:demo123 ftp://ftp.hyeong.space:2121/hello.txt
 curl -u demo:demo123 -T notes.txt ftp://ftp.hyeong.space:2121/
 curl -v -u demo:demo123 --list-only ftp://ftp.hyeong.space:2121/</code></pre>

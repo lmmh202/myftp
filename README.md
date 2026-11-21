@@ -15,10 +15,18 @@ C와 POSIX 소켓 API만으로 작성한 FTP 서버와 클라이언트입니다.
 
 ## 빠른 시작
 
+설치 없이 실서버 데모에 접속해 세션을 유지할 수 있습니다 (Node.js 18 이상, macOS, Linux).
+
+```sh
+npx @lmmh202/ftp      # 데모 계정으로 자동 로그인, 세션 링크 출력
+```
+
+직접 빌드해 실행할 수도 있습니다.
+
 ```sh
 make
 ./srv 2121            # 터미널 1
-./cli 127.0.0.1 2121  # 터미널 2 (demo / demo123)
+./cli -u demo:demo123 localhost 2121  # 터미널 2
 ```
 
 ```text
@@ -43,7 +51,7 @@ curl -u demo:demo123 ftp://ftp.hyeong.space:2121/hello.txt               # 다�
 curl -v -u demo:demo123 ftp://ftp.hyeong.space:2121/hello.txt            # 주고받는 FTP 명령까지 출력
 curl -u demo:demo123 --list-only ftp://ftp.hyeong.space:2121/            # 목록
 curl -u demo:demo123 -T notes.txt ftp://ftp.hyeong.space:2121/           # 업로드
-./cli ftp.hyeong.space 2121                                              # 한 세션에서 여러 명령 (make 후)
+npx @lmmh202/ftp                                                         # 한 세션에서 여러 명령
 ```
 
 ## 동작 구조
@@ -110,6 +118,15 @@ Python 표준 라이브러리만 쓰는 작은 웹 서비스가 세션 폴더를
 - 세션 목록을 제공하지 않고, 경로의 각 단계에서 `..`과 심볼릭 링크를 거부합니다.
 - 업로드된 파일은 미리보기(`text/plain`, 64KB)나 첨부 파일 다운로드로만 내보내, 내 도메인에서 HTML이나 스크립트가 실행되지 않습니다.
 - 모든 응답에 CSP, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`를 붙이고, 접속 로그와 FTP 로그에 토큰을 남기지 않습니다.
+
+### npm 배포 (`npm/`)
+
+자체 C 클라이언트를 플랫폼별로 미리 컴파일해 npm에 올립니다. `@lmmh202/ftp`는 실행 시 맞는 바이너리를 고르는 작은 JS 래퍼이고, 바이너리는 `optionalDependencies`인 `@lmmh202/ftp-darwin`(arm64·x64 유니버설), `@lmmh202/ftp-linux-x64`, `@lmmh202/ftp-linux-arm64`(musl 정적 링크)에 들어 있습니다. `v*` 태그를 푸시하면 `.github/workflows/release.yml`이 빌드하고 게시합니다 (저장소 시크릿 `NPM_TOKEN` 필요).
+
+```sh
+npm/build-client.sh darwin|linux-x64|linux-arm64   # 로컬에서 바이너리 빌드
+git tag v0.1.0 && git push origin v0.1.0           # 게시
+```
 
 ## 테스트
 

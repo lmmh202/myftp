@@ -22,6 +22,9 @@ make clean && make CFLAGS="-O1 -g -Wall -Wextra -Werror -std=gnu11 -fsanitize=ad
 # Docker demo (demo / demo123, port 2121, passive ports 30000-30009)
 docker compose up --build
 
+# Build the client binary for an npm platform package (darwin, linux-x64, linux-arm64)
+npm/build-client.sh darwin
+
 # Deploy the committed HEAD to the OCI instance (ports and DNS live in lmmh202/infra)
 deploy/deploy.sh
 ```
@@ -46,6 +49,8 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 ### Client
 
 - `dispatchUserCmd` (`commands.c`) routes user commands to the `handle*` functions. Shared declarations and state are in `src/client/control.h`.
+- `cli [-u user[:password]] <host> [port]` resolves host names and, while waiting at the prompt, sends `NOOP` every `MYFTP_KEEPALIVE` seconds (default 60) for up to 30 minutes so the server's idle timeout does not end the session.
+- It is published to npm as `@lmmh202/ftp` (`npm/`): a JS wrapper that runs the prebuilt binary from the matching optional platform package and, with no arguments, logs in to the public demo. `.github/workflows/release.yml` builds and publishes on `v*` tags; versions in `npm/*/package.json` stay `0.0.0` in git and are set from the tag.
 - Passive mode is the default. The client connects to the peer address of the control connection rather than the IP in the `PASV` reply (for NAT and Docker).
 
 ### Tests
@@ -63,7 +68,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ## Scope
 
-Security hardening is in scope so the server can run as a public read-only demo: confining paths to `MYFTP_ROOT`, rejecting FTP bounce in `PORT`, per-session sandboxes with a quota, and connection and idle limits. The read-only session web view is in scope as a portfolio showcase. Password hashing, client UX, and TLS are out of scope. When a change lands, update the "한계" (limitations) section of the README in the same commit so it stays accurate.
+Security hardening is in scope so the server can run as a public read-only demo: confining paths to `MYFTP_ROOT`, rejecting FTP bounce in `PORT`, per-session sandboxes with a quota, and connection and idle limits. The read-only session web view is in scope as a portfolio showcase. Distributing the client through npm is in scope. Password hashing, Windows support, and TLS are out of scope. When a change lands, update the "한계" (limitations) section of the README in the same commit so it stays accurate.
 
 Check the course's rules on publishing assignments before making this repository public.
 
