@@ -18,7 +18,8 @@ git -C "$root" archive --format=tar HEAD |
   ssh "$host" 'set -e; cd /opt/myftp; rm -rf src.new; mkdir src.new; tar -x -C src.new; rm -rf src; mv src.new src'
 ssh "$host" "set -e
 cd /opt/myftp/src
-IMAGE_TAG=$tag MYFTP_PASV_ADDR=$pasv docker compose -f docker-compose.prod.yml up -d --build
+export IMAGE_TAG=$tag MYFTP_PASV_ADDR=$pasv
+docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml ps --format '{{.Name}} {{.Image}} {{.Status}}'
 # Keep the three newest images for rollback.
 docker images myftp --format '{{.CreatedAt}} {{.Tag}}' | sort -r | tail -n +4 | awk '{print \$NF}' |
