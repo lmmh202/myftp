@@ -35,6 +35,7 @@
 #define PORT_REFUSED (-3)
 #define SANDBOX_DEFAULT_QUOTA (10 * 1024 * 1024)
 #define SANDBOX_MAX_ENTRIES 100
+#define SANDBOX_TOKEN_BYTES 16
 #define STORE_QUOTA (-2)
 #define DEFAULT_MAX_CLIENTS 20
 #define DEFAULT_MAX_PER_IP 3
@@ -149,6 +150,7 @@ int enterSandbox(void);
 void leaveSandbox(void);
 off_t sandboxBytesLeft(int *entries);
 int sandboxCanCreate(void);
+const char *sandboxToken(void);
 
 // meta.c
 int execSize(int connfd, const char *name);

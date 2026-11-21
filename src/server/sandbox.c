@@ -139,6 +139,41 @@ int initSandboxes(void) {
 }
 
 /**
+ * Write SANDBOX_TOKEN_BYTES random bytes as lowercase hex. The token names the
+ * sandbox and is the only key to its web view, so it must not be guessable.
+ */
+static int makeToken(char *out, size_t outSz) {
+    unsigned char raw[SANDBOX_TOKEN_BYTES];
+    size_t got = 0;
+    ssize_t n;
+    size_t i;
+    int fd;
+
+    if (outSz < sizeof(raw) * 2 + 1 || (fd = open("/dev/urandom", O_RDONLY)) < 0) {
+        return -1;
+    }
+    while (got < sizeof(raw) && (n = read(fd, raw + got, sizeof(raw) - got)) > 0) {
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got != sizeof(raw)) {
+        return -1;
+    }
+    for (i = 0; i < sizeof(raw); i++) {
+        snprintf(out + i * 2, 3, "%02x", raw[i]);
+    }
+    return 0;
+}
+
+/** Return this session's sandbox token, or NULL when it has no sandbox. */
+const char *sandboxToken(void) {
+    const char *slash = strrchr(gSession.sandbox, '/');
+
+    return (gSession.sandbox[0] == '\0' || slash == NULL) ? NULL
+                                                         : slash + 1 + strlen(SANDBOX_PREFIX);
+}
+
+/**
  * Create this session's sandbox from the MYFTP_ROOT template and enter it.
  * Without MYFTP_ROOT the sandbox starts empty. Does nothing when disabled.
  */
@@ -146,6 +181,7 @@ int enterSandbox(void) {
     const char *parent = sandboxParent();
     const char *root = getenv("MYFTP_ROOT");
     char realParent[PATH_MAX];
+    char token[SANDBOX_TOKEN_BYTES * 2 + 1];
     char dir[PATH_LEN];
 
     gSession.sandbox[0] = '\0';
@@ -154,8 +190,9 @@ int enterSandbox(void) {
     }
     // Absolute, so leaveSandbox still finds it after the session changes directory.
     if (realpath(parent, realParent) == NULL ||
-        snprintf(dir, sizeof(dir), "%s/%sXXXXXX", realParent, SANDBOX_PREFIX) >= (int)sizeof(dir) ||
-        mkdtemp(dir) == NULL) {
+        makeToken(token, sizeof(token)) < 0 ||
+        snprintf(dir, sizeof(dir), "%s/%s%s", realParent, SANDBOX_PREFIX, token) >= (int)sizeof(dir) ||
+        mkdir(dir, 0700) < 0) {
         return -1;
     }
     strcpy(gSession.sandbox, dir);

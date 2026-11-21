@@ -1,0 +1,109 @@
+// Session page: polls the sandbox listing and shows previews as plain text only.
+"use strict";
+
+const base = location.pathname.replace(/\/+$/, "");
+const $ = (id) => document.getElementById(id);
+let timer = null;
+let lastBody = "";
+
+function formatSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+
+function rawUrl(path) {
+  return `${base}/raw/${path.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+function setStatus(text, cls) {
+  const el = $("status");
+  el.textContent = text;
+  el.className = `pill ${cls}`;
+}
+
+async function preview(path) {
+  const res = await fetch(`${rawUrl(path)}?preview=1`, { cache: "no-store" });
+  $("preview").hidden = false;
+  $("preview-name").textContent = path;
+  if (!res.ok) {
+    $("preview-body").textContent = "파일을 읽을 수 없습니다.";
+    $("preview-note").hidden = true;
+    return;
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const binary = bytes.some((b) => b === 0);
+  $("preview-body").textContent = binary
+    ? "바이너리 파일이라 미리볼 수 없습니다. 다운로드해 확인하세요."
+    : new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  $("preview-note").hidden = res.headers.get("X-Truncated") !== "1";
+  $("preview").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function render(data) {
+  const body = JSON.stringify(data.entries);
+  const pct = Math.min(100, (data.used / data.quota) * 100);
+  $("bar-fill").style.width = `${pct}%`;
+  $("usage-text").textContent =
+    `${formatSize(data.used)} / ${formatSize(data.quota)} 사용, 항목 ${data.entries.length} / ${data.maxEntries}`;
+  if (body === lastBody) return;
+  lastBody = body;
+
+  const tbody = $("files");
+  tbody.replaceChildren();
+  for (const e of data.entries) {
+    const tr = document.createElement("tr");
+    const depth = e.path.split("/").length - 1;
+    const name = document.createElement("td");
+    name.className = e.dir ? "name dir" : "name";
+    name.style.paddingLeft = `${0.75 + depth * 1.25}rem`;
+    name.textContent = e.path.split("/").pop() + (e.dir ? "/" : "");
+
+    const size = document.createElement("td");
+    size.className = "num";
+    size.textContent = e.dir ? "" : formatSize(e.size);
+
+    const time = document.createElement("td");
+    time.className = "muted";
+    time.textContent = new Date(e.mtime * 1000).toLocaleString();
+
+    const actions = document.createElement("td");
+    actions.className = "actions";
+    if (!e.dir) {
+      const view = document.createElement("button");
+      view.type = "button";
+      view.textContent = "미리보기";
+      view.addEventListener("click", () => preview(e.path));
+      const down = document.createElement("a");
+      down.href = rawUrl(e.path);
+      down.textContent = "다운로드";
+      down.rel = "noreferrer";
+      actions.append(view, down);
+    }
+    tr.append(name, size, time, actions);
+    tbody.append(tr);
+  }
+  $("empty").hidden = data.entries.length > 0;
+}
+
+async function poll() {
+  try {
+    const res = await fetch(`${base}/files`, { cache: "no-store" });
+    if (res.status === 404) {
+      setStatus("세션 종료됨", "ended");
+      $("hint").textContent = "FTP 접속이 끝나 이 세션 공간은 삭제되었습니다. 다시 접속하면 새 링크를 받습니다.";
+      $("files").replaceChildren();
+      $("empty").hidden = true;
+      clearInterval(timer);
+      return;
+    }
+    render(await res.json());
+    setStatus("● 실시간", "live");
+  } catch {
+    setStatus("연결 끊김, 재시도 중", "ended");
+  }
+}
+
+$("preview-close").addEventListener("click", () => { $("preview").hidden = true; });
+poll();
+timer = setInterval(poll, 2000);

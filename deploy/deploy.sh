@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploys the committed HEAD to the OCI instance (lmmh202/infra) over SSH: copies it to /opt/myftp/src,
-# builds the arm64 image there and restarts the container. PASV replies announce the address of ftp.hyeong.space.
+# builds the arm64 images there and restarts the containers. PASV replies announce the address of ftp.hyeong.space.
 #   deploy/deploy.sh [ssh-host]
 set -euo pipefail
 host=${1:-oci-osaka}
@@ -21,7 +21,9 @@ cd /opt/myftp/src
 export IMAGE_TAG=$tag MYFTP_PASV_ADDR=$pasv
 docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml ps --format '{{.Name}} {{.Image}} {{.Status}}'
-# Keep the three newest images for rollback.
-docker images myftp --format '{{.CreatedAt}} {{.Tag}}' | sort -r | tail -n +4 | awk '{print \$NF}' |
-  xargs -r -I{} docker rmi myftp:{} >/dev/null"
+# Keep the three newest images of each service for rollback.
+for repo in myftp myftp-web; do
+  docker images \$repo --format '{{.CreatedAt}} {{.Tag}}' | sort -r | tail -n +4 | awk '{print \$NF}' |
+    xargs -r -I{} docker rmi \$repo:{} >/dev/null
+done"
 echo "deployed $tag; try: curl -u demo:demo123 ftp://$domain:2121/hello.txt"

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myftp</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>myftp</h1>
+    <p class="lead">C와 POSIX 소켓 API만으로 만든 FTP 서버의 공개 데모입니다.</p>
+  </header>
+
+  <section>
+    <h2>접속하기</h2>
+    <p>브라우저는 FTP를 지원하지 않으므로 터미널이나 FTP 클라이언트로 접속합니다. 계정은 <code>demo</code> / <code>demo123</code>입니다.</p>
+    <pre><code>curl -u demo:demo123 ftp://ftp.hyeong.space:2121/hello.txt
+curl -u demo:demo123 -T notes.txt ftp://ftp.hyeong.space:2121/
+curl -v -u demo:demo123 --list-only ftp://ftp.hyeong.space:2121/</code></pre>
+    <p>FileZilla라면 호스트 <code>ftp.hyeong.space</code>, 포트 <code>2121</code>, 암호화 없는 일반 FTP로 설정합니다.</p>
+  </section>
+
+  <section>
+    <h2>내 파일 실시간으로 보기</h2>
+    <p>로그인하면 서버가 세션 전용 링크를 알려 줍니다. 링크를 열어 두고 FTP로 파일을 올리거나 지우면 이 페이지에 바로 반영됩니다.</p>
+    <pre><code>230-Watch your files live: https://ftp.hyeong.space/s/…
+230 User demo logged in.</code></pre>
+  </section>
+
+  <section>
+    <h2>데모의 규칙</h2>
+    <ul>
+      <li>접속할 때마다 예제 파일이 담긴 전용 공간이 만들어지고, 다른 사람이 올린 파일은 보이지 않습니다.</li>
+      <li>공간은 접속이 끝나면 지워집니다. 용량은 10MB, 파일과 폴더는 100개까지입니다.</li>
+      <li>통신은 암호화되지 않습니다. 개인 정보가 담긴 파일은 올리지 마세요.</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

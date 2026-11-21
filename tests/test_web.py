@@ -1,0 +1,201 @@
+"""Tests for web/viewer.py, alone and together with the FTP server."""
+import io
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+from test_ftp import HOST, PAYLOAD, ROOT, FtpTestCase, free_port
+
+VIEWER = os.path.join(ROOT, "web", "viewer.py")
+TOKEN = "0123456789abcdef0123456789abcdef"
+
+
+class ViewerMixin:
+    def start_viewer(self, sessions):
+        self.web_port = free_port()
+        env = dict(os.environ, MYFTP_SANDBOX=sessions)
+        self.viewer = subprocess.Popen(
+            [sys.executable, VIEWER, str(self.web_port)], env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(self.stop_viewer)
+        for _ in range(100):
+            try:
+                socket.create_connection((HOST, self.web_port), 0.2).close()
+                return
+            except OSError:
+                time.sleep(0.05)
+        self.fail("viewer did not start")
+
+    def stop_viewer(self):
+        """Stop the viewer (idempotent) and keep its log in self.viewer_log."""
+        if self.viewer.returncode is None:
+            self.viewer.terminate()
+            self.viewer.wait()
+            self.viewer_log = self.viewer.stderr.read().decode()
+            self.viewer.stderr.close()
+
+    def get(self, path):
+        """Return (status, headers, body) without raising on HTTP errors."""
+        url = f"http://{HOST}:{self.web_port}{path}"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as res:
+                return res.status, res.headers, res.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.headers, e.read()
+
+
+class ViewerTests(ViewerMixin, unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        import shutil
+        self.tmp = tempfile.mkdtemp(prefix="myftp-web-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.box = os.path.join(self.tmp, "session-" + TOKEN)
+        os.makedirs(os.path.join(self.box, "docs"))
+        with open(os.path.join(self.box, "hello.txt"), "w") as f:
+            f.write("hello")
+        with open(os.path.join(self.box, "docs", "page.html"), "w") as f:
+            f.write("<script>alert(1)</script>")
+        with open(os.path.join(self.box, "big.txt"), "w") as f:
+            f.write("x" * 70_000)
+        with open(os.path.join(self.tmp, "secret.txt"), "w") as f:
+            f.write("outside")
+        os.symlink(os.path.join(self.tmp, "secret.txt"), os.path.join(self.box, "leak.txt"))
+        self.start_viewer(self.tmp)
+
+    def test_listing(self):
+        status, headers, body = self.get(f"/s/{TOKEN}/files")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        paths = [e["path"] for e in data["entries"]]
+        self.assertEqual(paths, ["big.txt", "docs", "docs/page.html", "hello.txt"])
+        self.assertEqual(data["used"], 5 + 25 + 70_000)
+        self.assertNotIn("leak.txt", paths)
+
+    def test_session_page_and_landing(self):
+        for path in ("/", f"/s/{TOKEN}", "/app.js", "/style.css"):
+            status, _, _ = self.get(path)
+            self.assertEqual(status, 200, path)
+
+    def test_security_headers(self):
+        for path in ("/", f"/s/{TOKEN}/files", f"/s/{TOKEN}/raw/hello.txt", "/nope"):
+            _, headers, _ = self.get(path)
+            self.assertIn("default-src 'none'", headers["Content-Security-Policy"], path)
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+            self.assertEqual(headers["Cache-Control"], "no-store")
+
+    def test_download_is_an_attachment(self):
+        status, headers, body = self.get(f"/s/{TOKEN}/raw/docs/page.html")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "application/octet-stream")
+        self.assertTrue(headers["Content-Disposition"].startswith("attachment"))
+        self.assertEqual(body, b"<script>alert(1)</script>")
+
+    def test_preview_is_plain_text_and_truncated(self):
+        status, headers, body = self.get(f"/s/{TOKEN}/raw/docs/page.html?preview=1")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Type"].startswith("text/plain"))
+        _, headers, body = self.get(f"/s/{TOKEN}/raw/big.txt?preview=1")
+        self.assertEqual(len(body), 64 * 1024)
+        self.assertEqual(headers["X-Truncated"], "1")
+
+    def test_refuses_escapes(self):
+        for rel in ("../secret.txt", "%2e%2e/secret.txt", "docs/../../secret.txt",
+                    "leak.txt", "docs", "/etc/passwd", "nope.txt"):
+            status, _, body = self.get(f"/s/{TOKEN}/raw/{rel}")
+            self.assertEqual(status, 404, rel)
+            self.assertNotIn(b"outside", body)
+
+    def test_refuses_bad_or_unknown_tokens(self):
+        for token in ("ABCDEF0123456789ABCDEF0123456789", "1234", "..", TOKEN + "0"):
+            self.assertEqual(self.get(f"/s/{token}/files")[0], 404, token)
+        status, _, body = self.get(f"/s/{'f' * 32}/files")
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body), {"active": False})
+
+    def test_access_log_has_no_token(self):
+        self.get(f"/s/{TOKEN}/files")
+        self.stop_viewer()
+        self.assertIn("GET session 200", self.viewer_log)
+        self.assertNotIn(TOKEN, self.viewer_log)
+
+
+class LiveSessionTests(ViewerMixin, FtpTestCase):
+    """The FTP server announces the link and the viewer follows the sandbox."""
+
+    extra_env = {"MYFTP_SANDBOX": "{tmp}/sessions"}
+
+    def setUp(self):
+        self.web_url = None
+        super().setUp()
+        self.start_viewer(os.path.join(self.tmp, "sessions"))
+        # Restart the FTP server so it announces this viewer's address.
+        self.proc.terminate()
+        self.proc.wait()
+        self.extra_env = dict(self.extra_env, MYFTP_WEB_URL=f"http://{HOST}:{self.web_port}")
+        self.assertTrue(self.start_server())
+
+    def link(self, ftp, welcome):
+        m = re.search(r"230-Watch your files live: http://[^/]+(/s/([0-9a-f]{32}))", welcome)
+        self.assertIsNotNone(m, welcome)
+        self.assertTrue(os.path.isdir(os.path.join(self.tmp, "sessions", "session-" + m.group(2))))
+        return m.group(1)
+
+    def login_with_link(self):
+        import ftplib
+        ftp = ftplib.FTP(timeout=15)
+        ftp.connect(HOST, self.port)
+        self.addCleanup(ftp.close)
+        ftp.sendcmd("USER demo")
+        welcome = ftp.sendcmd("PASS demo123")
+        return ftp, self.link(ftp, welcome)
+
+    def entries(self, path):
+        status, _, body = self.get(path + "/files")
+        return status, [e["path"] for e in json.loads(body).get("entries", [])]
+
+    def test_uploads_appear_and_vanish_at_logout(self):
+        ftp, path = self.login_with_link()
+        self.assertEqual(self.entries(path), (200, ["blob.bin"]))
+        ftp.storbinary("STOR note.txt", io.BytesIO(b"hi there"))
+        ftp.mkd("dir")
+        self.assertEqual(self.entries(path), (200, ["blob.bin", "dir", "note.txt"]))
+        self.assertEqual(self.get(path + "/raw/note.txt")[2], b"hi there")
+        self.assertEqual(self.get(path + "/raw/blob.bin")[2], PAYLOAD)
+        ftp.quit()
+        for _ in range(100):
+            if self.get(path + "/files")[0] == 404:
+                return
+            time.sleep(0.05)
+        self.fail("sandbox still visible after logout")
+
+    def test_each_session_gets_its_own_link(self):
+        _, first = self.login_with_link()
+        _, second = self.login_with_link()
+        self.assertNotEqual(first, second)
+
+    def test_no_link_without_web_url(self):
+        self.proc.terminate()
+        self.proc.wait()
+        self.extra_env = {"MYFTP_SANDBOX": "{tmp}/sessions"}
+        self.assertTrue(self.start_server())
+        self.assertNotIn("Watch your files", self.login().welcome or "")
+        import ftplib
+        ftp = ftplib.FTP(timeout=15)
+        ftp.connect(HOST, self.port)
+        self.addCleanup(ftp.close)
+        ftp.sendcmd("USER demo")
+        self.assertNotIn("Watch your files", ftp.sendcmd("PASS demo123"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,9 +1,28 @@
-# Local demo: docker compose up --build, then log in as demo / demo123 on port 2121.
+# Local demo: docker compose up --build, log in as demo / demo123 on port 2121,
+# then open the link from the 230 reply (http://127.0.0.1:8080/s/...).
 services:
   myftp:
     build: .
     environment:
       MYFTP_PASV_ADDR: 127.0.0.1
+      MYFTP_WEB_URL: http://127.0.0.1:8080
     ports:
       - "2121:2121"
       - "30000-30009:30000-30009"
+    volumes:
+      - sessions:/sessions
+
+  web:
+    build: ./web
+    ports:
+      - "8080:8080"
+    volumes:
+      - sessions:/sessions:ro
+
+volumes:
+  # Shared by both services: the FTP server writes sandboxes, the viewer reads them.
+  sessions:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=256m,uid=10001,gid=10001,mode=0700

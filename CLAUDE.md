@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-An FTP server (`src/server/`) and client (`src/client/`) written using only C and the POSIX socket API, with no external libraries. Both link the helpers in `src/common/`. `make` writes objects to `build/` and the `srv` and `cli` binaries to the repository root, where the tests and `logfile` path expect them.
+An FTP server (`src/server/`) and client (`src/client/`) written using only C and the POSIX socket API, with no external libraries. `web/viewer.py` is a small read-only web view of session sandboxes, written with the Python standard library only (no pip dependencies). Both link the helpers in `src/common/`. `make` writes objects to `build/` and the `srv` and `cli` binaries to the repository root, where the tests and `logfile` path expect them.
 
 ## Commands
 
@@ -37,6 +37,12 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 - Commands flow from `processClientSession` (`session.c`, line-based reads) to `handleAuthCmd` (`auth.c`) before login or `dispatchFtpCmd` (`session.c`) after login, then to the `exec*` functions in the per-area modules.
 - `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` (or the start directory if unset) becomes the session root at login. With `MYFTP_SANDBOX` set, `sandbox.c` instead copies `MYFTP_ROOT` into a per-session directory that becomes the root, enforces `MYFTP_QUOTA` and an entry limit on `STOR`/`APPE`/`MKD`, and deletes it when the session ends. `logfile` is written next to the `srv` binary unless `MYFTP_LOG` names another path.
 
+### Web view
+
+- With `MYFTP_SANDBOX` and `MYFTP_WEB_URL` set, the server names each sandbox `session-<128-bit hex token>` and sends `230-Watch your files live: <url>/s/<token>` before `230`. The token is the only access control, so it must never reach a log: that line is written with `writeFull`, not `sendReply`, and the viewer logs routes without paths.
+- `web/viewer.py` serves `/s/<token>`, `/s/<token>/files` (JSON listing) and `/s/<token>/raw/<path>`. Keep uploaded content inert: previews are `text/plain` rendered with `textContent`, downloads are attachments, and every path component is checked with `lstat` so `..` and symbolic links are refused.
+- In production both containers share the `sessions` tmpfs volume (the viewer mounts it read-only) and run as UID 10001.
+
 ### Client
 
 - `dispatchUserCmd` (`commands.c`) routes user commands to the `handle*` functions. Shared declarations and state are in `src/client/control.h`.
@@ -44,7 +50,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ### Tests
 
-`tests/test_ftp.py` starts the real `srv` and verifies it over TCP. `FtpTestCase` creates a temporary directory with the config files and data root for each test and starts the server on a free port, so new tests should inherit from it. It raises the connection limits by default because every test client comes from `127.0.0.1`; set `extra_env` (or restart the server as `LimitTests` does) to test other settings.
+`tests/test_web.py` covers the viewer alone and together with the server. `tests/test_ftp.py` starts the real `srv` and verifies it over TCP. `FtpTestCase` creates a temporary directory with the config files and data root for each test and starts the server on a free port, so new tests should inherit from it. It raises the connection limits by default because every test client comes from `127.0.0.1`; set `extra_env` (or restart the server as `LimitTests` does) to test other settings.
 
 ## Protocol behavior rules
 
@@ -57,7 +63,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ## Scope
 
-Security hardening is in scope so the server can run as a public read-only demo: confining paths to `MYFTP_ROOT`, rejecting FTP bounce in `PORT`, per-session sandboxes with a quota, and connection and idle limits. Password hashing, client UX, and TLS are out of scope. When a change lands, update the "한계" (limitations) section of the README in the same commit so it stays accurate.
+Security hardening is in scope so the server can run as a public read-only demo: confining paths to `MYFTP_ROOT`, rejecting FTP bounce in `PORT`, per-session sandboxes with a quota, and connection and idle limits. The read-only session web view is in scope as a portfolio showcase. Password hashing, client UX, and TLS are out of scope. When a change lands, update the "한계" (limitations) section of the README in the same commit so it stays accurate.
 
 Check the course's rules on publishing assignments before making this repository public.
 

@@ -1,0 +1,173 @@
+"""Read-only web view of myftp session sandboxes, standard library only.
+
+The FTP server names each sandbox session-<token> and tells the client the
+link /s/<token> at login. Knowing the token is the only way to see a sandbox,
+so this server never lists sandboxes, never logs tokens and never renders
+uploaded content as anything but plain text or an attachment.
+"""
+import json
+import os
+import re
+import stat
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
+
+SESSIONS = os.environ.get("MYFTP_SANDBOX", "/sessions")
+QUOTA = int(os.environ.get("MYFTP_QUOTA", "0") or 0) or 10 * 1024 * 1024
+MAX_ENTRIES = 100  # SANDBOX_MAX_ENTRIES in the server
+PREVIEW_LIMIT = 64 * 1024
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+TOKEN = re.compile(r"[0-9a-f]{32}")
+ROUTE = re.compile(r"/s/([^/]+)(/files|/raw/(.+))?")
+
+PAGES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+                               "connect-src 'self'; img-src 'self'; base-uri 'none'; "
+                               "form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+def sandbox_dir(token):
+    """Return the sandbox directory for a well-formed token, or None."""
+    if not TOKEN.fullmatch(token):
+        return None
+    return os.path.join(SESSIONS, "session-" + token)
+
+
+def resolve_file(base, rel):
+    """Return the path of a regular file under base, refusing '..' and symbolic links."""
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    path = base
+    for part in parts:
+        path = os.path.join(path, part)
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            return None
+        if stat.S_ISLNK(mode):
+            return None
+    return path if stat.S_ISREG(mode) else None
+
+
+def list_sandbox(base):
+    """List the files and directories of a sandbox, without following links."""
+    entries = []
+    used = 0
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        for name in sorted(dirnames + filenames):
+            full = os.path.join(dirpath, name)
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue  # removed while walking
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            is_dir = stat.S_ISDIR(st.st_mode)
+            if not is_dir:
+                used += st.st_size
+            entries.append({
+                "path": os.path.relpath(full, base).replace(os.sep, "/"),
+                "dir": is_dir,
+                "size": 0 if is_dir else st.st_size,
+                "mtime": int(st.st_mtime),
+            })
+        dirnames.sort()
+    entries.sort(key=lambda e: e["path"])
+    return {"active": True, "entries": entries[:MAX_ENTRIES], "used": used,
+            "quota": QUOTA, "maxEntries": MAX_ENTRIES}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "myftp-web"
+    sys_version = ""
+    timeout = 30  # drop clients that stall mid-request
+
+    def log_message(self, fmt, *args):
+        # The request line carries the token, so log only what kind of request it was.
+        route = "session" if self.path.startswith("/s/") else self.path.split("?")[0]
+        sys.stderr.write(f"{self.address_string()} {self.command} {route} {args[1] if len(args) > 1 else ''}\n")
+
+    def send(self, code, body, content_type, extra=None):
+        self.send_response(code)
+        headers = dict(SECURITY_HEADERS)
+        headers.update(extra or {})
+        headers["Content-Type"] = content_type
+        headers["Content-Length"] = str(len(body))
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_json(self, code, data):
+        self.send(code, json.dumps(data).encode(), "application/json")
+
+    def not_found(self):
+        self.send(404, b"Not found\n", "text/plain; charset=utf-8")
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path in PAGES:
+            name, ctype = PAGES[url.path]
+            with open(os.path.join(STATIC, name), "rb") as f:
+                return self.send(200, f.read(), ctype)
+
+        m = ROUTE.fullmatch(url.path)
+        base = sandbox_dir(m.group(1)) if m else None
+        if base is None:
+            return self.not_found()
+
+        if m.group(2) is None:
+            with open(os.path.join(STATIC, "session.html"), "rb") as f:
+                return self.send(200, f.read(), "text/html; charset=utf-8")
+
+        if m.group(2) == "/files":
+            if not os.path.isdir(base):
+                return self.send_json(404, {"active": False})
+            return self.send_json(200, list_sandbox(base))
+
+        path = resolve_file(base, unquote(m.group(3)))
+        if path is None:
+            return self.not_found()
+        name = os.path.basename(path)
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:
+            return self.not_found()
+        with os.fdopen(fd, "rb") as f:
+            if parse_qs(url.query).get("preview") == ["1"]:
+                data = f.read(PREVIEW_LIMIT + 1)
+                truncated = len(data) > PREVIEW_LIMIT
+                return self.send(200, data[:PREVIEW_LIMIT], "text/plain; charset=utf-8",
+                                 {"X-Truncated": "1" if truncated else "0"})
+            data = f.read()
+        ascii_name = re.sub(r'[^A-Za-z0-9._-]', "_", name) or "download"
+        self.send(200, data, "application/octet-stream",
+                  {"Content-Disposition": f'attachment; filename="{ascii_name}"'})
+
+
+def main():
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    server.daemon_threads = True
+    sys.stderr.write(f"myftp-web on :{port}, sandboxes in {SESSIONS}\n")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

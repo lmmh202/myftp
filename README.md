@@ -36,7 +36,7 @@ curl -u demo:demo123 ftp://127.0.0.1:2121/hello.txt
 curl -u demo:demo123 -C - -o hello.txt ftp://127.0.0.1:2121/hello.txt
 ```
 
-실서버(OCI)에도 같은 데모가 떠 있습니다. 세션마다 격리된 공간이라 자유롭게 올리고 지워도 되며, 접속을 끊으면 사라집니다 (세션당 10MB). 브라우저는 FTP를 지원하지 않으므로 curl이나 FileZilla 같은 FTP 클라이언트를 사용하세요.
+실서버(OCI)에도 같은 데모가 떠 있습니다. 세션마다 격리된 공간이라 자유롭게 올리고 지워도 되며, 접속을 끊으면 사라집니다 (세션당 10MB). 브라우저는 FTP를 지원하지 않으므로 curl이나 FileZilla 같은 FTP 클라이언트를 사용하세요. 로그인 응답(`230-`)에 담긴 세션 전용 링크를 브라우저로 열면, 올리거나 지운 파일이 실시간으로 반영되는 모습을 볼 수 있습니다 (안내 페이지: https://ftp.hyeong.space).
 
 ```sh
 curl -u demo:demo123 ftp://ftp.hyeong.space:2121/hello.txt               # 다운로드
@@ -87,6 +87,7 @@ sequenceDiagram
 | `MYFTP_PASV_ADDR` | `PASV` 응답에 알릴 IPv4 주소 (NAT, Docker) |
 | `MYFTP_SANDBOX` | 세션별 격리 폴더를 만들 디렉터리. 지정하면 `MYFTP_ROOT`는 복사할 원본으로만 쓰임 (`MYFTP_ROOT` 안에는 둘 수 없음) |
 | `MYFTP_QUOTA` | 세션별 격리 폴더의 용량, 바이트 단위 (기본 10MB) |
+| `MYFTP_WEB_URL` | 세션 전용 웹 링크의 주소. 지정하면 로그인 응답에 `<주소>/s/<토큰>`을 알려 줌 (`MYFTP_SANDBOX` 필요) |
 | `MYFTP_LOG` | 로그 파일 경로 (기본은 `srv` 실행 파일 옆의 `logfile`) |
 | `MYFTP_MAX_CLIENTS`, `MYFTP_MAX_PER_IP` | 전체, IP별 동시 접속 수 (기본 20, 3) |
 | `MYFTP_IDLE_TIMEOUT`, `MYFTP_DATA_TIMEOUT` | 제어 연결 유휴, 데이터 전송 정체 허용 시간, 초 단위 (기본 300, 60) |
@@ -99,7 +100,15 @@ Docker 이미지는 root가 아닌 사용자로 실행되며, 세션별 격리 �
 deploy/deploy.sh   # 커밋된 HEAD를 SSH로 OCI 인스턴스에 보내 그곳에서 빌드하고 재시작
 ```
 
-포트 2121과 30000-30009 개방, `ftp.hyeong.space` DNS 레코드는 `lmmh202/infra`에서 관리합니다.
+포트 2121과 30000-30009 개방, `ftp.hyeong.space` DNS 레코드, HTTPS 리버스 프록시(Caddy)는 `lmmh202/infra`에서 관리합니다.
+
+### 세션 웹 뷰 (`web/`)
+
+Python 표준 라이브러리만 쓰는 작은 웹 서비스가 세션 폴더를 읽기 전용으로 보여 줍니다. 세션 폴더 이름은 `/dev/urandom`으로 만든 128비트 토큰이라, 로그인 응답으로 링크를 받은 사람만 해당 세션을 볼 수 있습니다.
+
+- 세션 목록을 제공하지 않고, 경로의 각 단계에서 `..`과 심볼릭 링크를 거부합니다.
+- 업로드된 파일은 미리보기(`text/plain`, 64KB)나 첨부 파일 다운로드로만 내보내, 내 도메인에서 HTML이나 스크립트가 실행되지 않습니다.
+- 모든 응답에 CSP, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`를 붙이고, 접속 로그와 FTP 로그에 토큰을 남기지 않습니다.
 
 ## 테스트
 
@@ -107,7 +116,7 @@ deploy/deploy.sh   # 커밋된 HEAD를 SSH로 OCI 인스턴스에 보내 그곳�
 make test
 ```
 
-실제 서버를 띄워 `ftplib`, `curl`, 자체 클라이언트로 검증하는 종단 간 테스트 58개가 있습니다. 바이트 단위 무결성, 세 가지 데이터 채널 방식, 이어받기 경계값, 동시 접속, 전송 중단, 루트 밖 경로 차단, FTP bounce 차단, 세션 격리와 용량 제한, 접속 수와 시간 제한을 확인합니다.
+실제 서버를 띄워 `ftplib`, `curl`, 자체 클라이언트로 검증하는 종단 간 테스트 70개가 있습니다. 바이트 단위 무결성, 세 가지 데이터 채널 방식, 이어받기 경계값, 동시 접속, 전송 중단, 루트 밖 경로 차단, FTP bounce 차단, 세션 격리와 용량 제한, 접속 수와 시간 제한, 세션 웹 뷰의 경로 차단과 보안 헤더를 확인합니다.
 
 ## 한계
 
