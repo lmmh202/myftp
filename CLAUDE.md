@@ -21,6 +21,9 @@ make clean && make CFLAGS="-O1 -g -Wall -Wextra -Werror -std=gnu11 -fsanitize=ad
 
 # Docker demo (demo / demo123, port 2121, passive ports 30000-30009)
 docker compose up --build
+
+# Deploy the committed HEAD to the OCI instance (ports and DNS live in lmmh202/infra)
+deploy/deploy.sh
 ```
 
 CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an error where macOS clang does not, so also build in a Linux container (`ubuntu:latest`) before pushing.
@@ -32,7 +35,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 - The server `fork`s per connection, and each child handles one session. Per-session state lives in the single `gSession` (`struct session` in `src/server/session.h`); because each session is its own process, there is no locking. Only `gListenfd` and `gLogPath` are process-wide.
 - The parent (`main.c`) tracks live sessions in a table freed by the `SIGCHLD` handler and refuses connections over `MYFTP_MAX_CLIENTS`/`MYFTP_MAX_PER_IP` with `421`; touch that table only with `SIGCHLD` blocked. Sessions close after `MYFTP_IDLE_TIMEOUT` without a command, and data sockets fail after `MYFTP_DATA_TIMEOUT` without progress.
 - Commands flow from `processClientSession` (`session.c`, line-based reads) to `handleAuthCmd` (`auth.c`) before login or `dispatchFtpCmd` (`session.c`) after login, then to the `exec*` functions in the per-area modules.
-- `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` (or the start directory if unset) becomes the session root at login. With `MYFTP_SANDBOX` set, `sandbox.c` instead copies `MYFTP_ROOT` into a per-session directory that becomes the root, enforces `MYFTP_QUOTA` and an entry limit on `STOR`/`APPE`/`MKD`, and deletes it when the session ends. `logfile` is written next to the `srv` binary.
+- `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` (or the start directory if unset) becomes the session root at login. With `MYFTP_SANDBOX` set, `sandbox.c` instead copies `MYFTP_ROOT` into a per-session directory that becomes the root, enforces `MYFTP_QUOTA` and an entry limit on `STOR`/`APPE`/`MKD`, and deletes it when the session ends. `logfile` is written next to the `srv` binary unless `MYFTP_LOG` names another path.
 
 ### Client
 

@@ -77,8 +77,19 @@ sequenceDiagram
 | `MYFTP_PASV_ADDR` | `PASV` 응답에 알릴 IPv4 주소 (NAT, Docker) |
 | `MYFTP_SANDBOX` | 세션별 격리 폴더를 만들 디렉터리. 지정하면 `MYFTP_ROOT`는 복사할 원본으로만 쓰임 (`MYFTP_ROOT` 안에는 둘 수 없음) |
 | `MYFTP_QUOTA` | 세션별 격리 폴더의 용량, 바이트 단위 (기본 10MB) |
+| `MYFTP_LOG` | 로그 파일 경로 (기본은 `srv` 실행 파일 옆의 `logfile`) |
 | `MYFTP_MAX_CLIENTS`, `MYFTP_MAX_PER_IP` | 전체, IP별 동시 접속 수 (기본 20, 3) |
 | `MYFTP_IDLE_TIMEOUT`, `MYFTP_DATA_TIMEOUT` | 제어 연결 유휴, 데이터 전송 정체 허용 시간, 초 단위 (기본 300, 60) |
+
+## 배포
+
+Docker 이미지는 root가 아닌 사용자로 실행되며, 세션별 격리 공간이 기본으로 켜져 있습니다. `docker-compose.prod.yml`은 여기에 더해 읽기 전용 파일 시스템, 커널 권한 제거, 메모리·CPU·프로세스 수 제한을 적용하고, 세션 폴더를 tmpfs에 둡니다.
+
+```sh
+deploy/deploy.sh   # 커밋된 HEAD를 SSH로 OCI 인스턴스에 보내 그곳에서 빌드하고 재시작
+```
+
+포트 2121과 30000-30009 개방, `ftp.hyeong.space` DNS 레코드는 `lmmh202/infra`에서 관리합니다.
 
 ## 테스트
 

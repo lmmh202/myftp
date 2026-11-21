@@ -1,3 +1,4 @@
+# Local demo: docker compose up --build, then log in as demo / demo123 on port 2121.
 services:
   myftp:
     build: .
@@ -6,7 +7,3 @@ services:
     ports:
       - "2121:2121"
       - "30000-30009:30000-30009"
-    volumes:
-      - ftp-data:/data
-volumes:
-  ftp-data:

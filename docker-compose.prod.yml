@@ -1,0 +1,33 @@
+# Production on minhyeong-cloud (lmmh202/infra), deployed by deploy/deploy.sh into /opt/myftp.
+# Each session works in its own sandbox on the /sessions tmpfs, deleted at logout.
+#   IMAGE_TAG=<git sha> MYFTP_PASV_ADDR=<public IPv4> docker compose -f docker-compose.prod.yml up -d --build
+name: myftp
+
+services:
+  myftp:
+    build: .
+    image: myftp:${IMAGE_TAG:?}
+    container_name: myftp
+    restart: unless-stopped
+    environment:
+      MYFTP_PASV_ADDR: ${MYFTP_PASV_ADDR:?public IPv4 announced in PASV replies}
+    ports:
+      - "2121:2121"
+      - "30000-30009:30000-30009"
+    read_only: true
+    tmpfs:
+      # 20 sessions x 10MB quota fit with room to spare; tmpfs counts toward mem_limit.
+      - /sessions:size=256m,uid=10001,gid=10001,mode=0700
+    volumes:
+      - logs:/var/log/myftp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # One process per session plus the parent; MYFTP_MAX_CLIENTS defaults to 20.
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 0.5
+
+volumes:
+  logs:

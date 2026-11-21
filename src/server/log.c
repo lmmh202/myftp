@@ -2,11 +2,21 @@
 
 #include "session.h"
 
-/** Set gLogPath to the logfile beside the srv executable. */
+/** Set gLogPath to MYFTP_LOG, or else to the logfile beside the srv executable. */
 void initLogPath(void) {
     char dirPath[PATH_LEN];
     ssize_t n;
     char *slash;
+    const char *env = getenv("MYFTP_LOG");
+
+    if (env != NULL && env[0] != '\0') {
+        if (env[0] == '/' || getcwd(dirPath, sizeof(dirPath)) == NULL) {
+            snprintf(gLogPath, sizeof(gLogPath), "%s", env);
+        } else {
+            snprintf(gLogPath, sizeof(gLogPath), "%s/%s", dirPath, env);
+        }
+        return;
+    }
 
     // Sessions chdir(), so the log path must be absolute.
     n = readlink("/proc/self/exe", dirPath, sizeof(dirPath) - 1);
