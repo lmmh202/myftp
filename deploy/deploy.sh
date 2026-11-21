@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Deploys the committed HEAD to the OCI instance (lmmh202/infra) over SSH: copies it to /opt/myftp/src,
+# Deploys the committed HEAD to the OCI instance (lmmh202/infra) over SSH: copies it to /opt/stacks/myftp,
 # builds the arm64 images there and restarts the containers. PASV replies announce the address of ftp.hyeong.space.
+# The directory is a Dockge stack: compose.yaml (docker-compose.prod.yml) and .env (IMAGE_TAG, MYFTP_PASV_ADDR),
+# so Dockge can restart or rebuild it.
 #   deploy/deploy.sh [ssh-host]
 set -euo pipefail
 host=${1:-oci-osaka}
@@ -13,14 +15,17 @@ tag=$(git -C "$root" rev-parse --short=12 HEAD)
 pasv=$(dig +short A "$domain" | tail -1)
 [[ $pasv =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "cannot resolve $domain" >&2; exit 1; }
 
-ssh "$host" 'sudo mkdir -p /opt/myftp && sudo chown ubuntu:ubuntu /opt/myftp'
+ssh "$host" 'sudo mkdir -p /opt/stacks && sudo chown ubuntu:ubuntu /opt/stacks'
+# The development docker-compose.yml is dropped so that compose.yaml is the only compose file in the stack.
 git -C "$root" archive --format=tar HEAD |
-  ssh "$host" 'set -e; cd /opt/myftp; rm -rf src.new; mkdir src.new; tar -x -C src.new; rm -rf src; mv src.new src'
+  ssh "$host" "set -e; cd /opt/stacks; rm -rf myftp.new; mkdir myftp.new; tar -x -C myftp.new
+cd myftp.new; mv docker-compose.prod.yml compose.yaml; rm docker-compose.yml
+printf 'IMAGE_TAG=%s\\nMYFTP_PASV_ADDR=%s\\n' $tag $pasv >.env
+cd ..; rm -rf myftp; mv myftp.new myftp"
 ssh "$host" "set -e
-cd /opt/myftp/src
-export IMAGE_TAG=$tag MYFTP_PASV_ADDR=$pasv
-docker compose -f docker-compose.prod.yml up -d --build
-docker compose -f docker-compose.prod.yml ps --format '{{.Name}} {{.Image}} {{.Status}}'
+cd /opt/stacks/myftp
+docker compose up -d --build
+docker compose ps --format '{{.Name}} {{.Image}} {{.Status}}'
 # Keep the three newest images of each service for rollback.
 for repo in myftp myftp-web; do
   docker images \$repo --format '{{.CreatedAt}} {{.Tag}}' | sort -r | tail -n +4 | awk '{print \$NF}' |

@@ -1,8 +1,8 @@
-# Production on minhyeong-cloud (lmmh202/infra), deployed by deploy/deploy.sh into /opt/myftp.
+# Production on minhyeong-cloud (lmmh202/infra), deployed by deploy/deploy.sh as /opt/stacks/myftp/compose.yaml (a Dockge stack).
 # Each session works in its own sandbox on the shared sessions tmpfs, deleted 10 minutes after logout.
 # The web service shows a sandbox to whoever holds its link; Caddy (lmmh202/infra) serves it
 # as https://ftp.hyeong.space through the shared "proxy" network.
-#   IMAGE_TAG=<git sha> MYFTP_PASV_ADDR=<public IPv4> docker compose -f docker-compose.prod.yml up -d --build
+#   IMAGE_TAG and MYFTP_PASV_ADDR come from .env, written by deploy.sh:  cd /opt/stacks/myftp && docker compose up -d --build
 name: myftp
 
 services:
