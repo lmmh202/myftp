@@ -1,5 +1,5 @@
 # Production on minhyeong-cloud (lmmh202/infra), deployed by deploy/deploy.sh into /opt/myftp.
-# Each session works in its own sandbox on the shared sessions tmpfs, deleted at logout.
+# Each session works in its own sandbox on the shared sessions tmpfs, deleted 10 minutes after logout.
 # The web service shows a sandbox to whoever holds its link; Caddy (lmmh202/infra) serves it
 # as https://ftp.hyeong.space through the shared "proxy" network.
 #   IMAGE_TAG=<git sha> MYFTP_PASV_ADDR=<public IPv4> docker compose -f docker-compose.prod.yml up -d --build
@@ -52,12 +52,13 @@ services:
 
 volumes:
   logs:
-  # Shared by both services. 20 sessions x 10MB quota fit with room to spare.
+  # Shared by both services. Worst case: 20 live and 20 ended sessions (kept 10 minutes
+  # for the web view) at the 10MB quota each, 400MB.
   sessions:
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=256m,uid=10001,gid=10001,mode=0700
+      o: size=512m,uid=10001,gid=10001,mode=0700
 
 networks:
   proxy:

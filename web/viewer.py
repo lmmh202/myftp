@@ -86,8 +86,15 @@ def list_sandbox(base):
             })
         dirnames.sort()
     entries.sort(key=lambda e: e["path"])
-    return {"active": True, "entries": entries[:MAX_ENTRIES], "used": used,
+    data = {"active": True, "entries": entries[:MAX_ENTRIES], "used": used,
             "quota": QUOTA, "maxEntries": MAX_ENTRIES}
+    # At logout the FTP server writes "<sandbox>.ended" holding the time it will delete both.
+    try:
+        with open(base + ".ended") as f:
+            data.update(active=False, expiresAt=int(f.read().strip() or 0))
+    except (OSError, ValueError):
+        pass
+    return data
 
 
 class Handler(BaseHTTPRequestHandler):

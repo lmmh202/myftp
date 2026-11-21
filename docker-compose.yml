@@ -25,4 +25,4 @@ volumes:
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=256m,uid=10001,gid=10001,mode=0700
+      o: size=512m,uid=10001,gid=10001,mode=0700

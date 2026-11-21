@@ -363,7 +363,8 @@ class SandboxTests(FtpTestCase):
     """Each session works on its own copy of MYFTP_ROOT, deleted at logout."""
 
     QUOTA = 1_000_000
-    extra_env = {"MYFTP_SANDBOX": "{tmp}/sessions", "MYFTP_QUOTA": str(QUOTA)}
+    extra_env = {"MYFTP_SANDBOX": "{tmp}/sessions", "MYFTP_QUOTA": str(QUOTA),
+                 "MYFTP_SANDBOX_GRACE": "0"}
 
     def sessions(self):
         return os.listdir(os.path.join(self.tmp, "sessions"))
@@ -429,6 +430,64 @@ class SandboxTests(FtpTestCase):
         proc = subprocess.run([SRV, str(free_port())], cwd=self.conf, env=env,
                               capture_output=True, timeout=5)
         self.assertNotEqual(proc.returncode, 0)
+
+
+class SandboxGraceTests(FtpTestCase):
+    """Ended sandboxes stay for the web view, within a time and count limit."""
+
+    extra_env = {"MYFTP_SANDBOX": "{tmp}/sessions", "MYFTP_SANDBOX_GRACE": "60",
+                 "MYFTP_SANDBOX_MAX_ENDED": "2"}
+
+    def entries(self):
+        return sorted(os.listdir(os.path.join(self.tmp, "sessions")))
+
+    def session_and_quit(self, name):
+        ftp = self.login()
+        ftp.storbinary(f"STOR {name}", io.BytesIO(b"x"))
+        ftp.quit()
+
+    def wait_until(self, predicate, what):
+        for _ in range(100):
+            if predicate():
+                return
+            time.sleep(0.05)
+        self.fail(f"{what}; sessions dir: {self.entries()}")
+
+    def nudge(self):
+        # The parent sweeps before waiting for each connection.
+        socket.create_connection((HOST, self.port), 5).close()
+
+    def test_sandbox_stays_after_logout(self):
+        self.session_and_quit("kept.txt")
+        self.wait_until(lambda: any(e.endswith(".ended") for e in self.entries()), "no marker")
+        box = [e for e in self.entries() if not e.endswith(".ended")][0]
+        self.assertIn("kept.txt", os.listdir(os.path.join(self.tmp, "sessions", box)))
+        self.nudge()
+        time.sleep(0.3)
+        self.assertIn(box, self.entries())
+
+    def test_expired_sandboxes_are_swept(self):
+        self.proc.terminate()
+        self.proc.wait()
+        self.extra_env = dict(self.extra_env, MYFTP_SANDBOX_GRACE="1")
+        self.assertTrue(self.start_server())
+        self.session_and_quit("a.txt")
+        time.sleep(1.2)
+        self.nudge()
+        self.wait_until(lambda: not any(e.startswith("session-") for e in self.entries()),
+                        "expired sandbox not swept")
+
+    def test_oldest_beyond_the_cap_are_swept(self):
+        for name in ("first.txt", "second.txt", "third.txt"):
+            self.session_and_quit(name)
+            time.sleep(1.1)  # distinct marker times
+        self.nudge()
+        self.wait_until(lambda: len([e for e in self.entries() if e.endswith(".ended")]) == 2,
+                        "cap not enforced")
+        kept = [os.listdir(os.path.join(self.tmp, "sessions", e))
+                for e in self.entries() if not e.endswith(".ended")]
+        self.assertNotIn(["first.txt", "hello.txt"], [sorted(k) for k in kept])
+        self.assertEqual(len(kept), 2)
 
 
 class LimitTests(FtpTestCase):

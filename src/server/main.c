@@ -142,12 +142,16 @@ int main(int argc, char **argv) {
     sigaddset(&chld, SIGCHLD);
 
     while (1) {
+        struct pollfd pfd = { .fd = gListenfd, .events = POLLIN };
+
+        // Wake up at least every SWEEP_INTERVAL_MS to delete expired sandboxes.
+        sweepSandboxes();
+        if (poll(&pfd, 1, SWEEP_INTERVAL_MS) <= 0) {
+            continue;                // timeout, or EINTR from SIGCHLD
+        }
         clilen = sizeof(cliaddr);
         connfd = accept(gListenfd, (struct sockaddr *)&cliaddr, &clilen);
         if (connfd < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
             continue;
         }
 

@@ -9,6 +9,12 @@
 #include <limits.h>
 
 #define SANDBOX_PREFIX "session-"
+#define ENDED_SUFFIX ".ended"        // marker beside a sandbox whose session has ended
+
+struct endedBox {                    // one ended sandbox found by sweepSandboxes
+    time_t ended;
+    char name[NAME_MAX + 1];
+};
 
 static off_t sUsage;                 // nftw accumulators for sandboxUsage
 static int sEntries;
@@ -197,21 +203,123 @@ int enterSandbox(void) {
     }
     strcpy(gSession.sandbox, dir);
     if ((root != NULL && copyTree(root, dir) < 0) || chdir(dir) < 0) {
-        leaveSandbox();
+        leaveSandbox(0);
         return -1;
     }
     return 0;
 }
 
-/** Delete this session's sandbox, if it has one. */
-void leaveSandbox(void) {
+/** Return how many seconds a sandbox outlives its session, from MYFTP_SANDBOX_GRACE. */
+static int sandboxGrace(void) {
+    const char *v = getenv("MYFTP_SANDBOX_GRACE");
+
+    // 0 is a valid setting (delete at logout), so envPositive does not fit here.
+    return (v != NULL && v[0] >= '0' && v[0] <= '9') ? atoi(v) : SANDBOX_DEFAULT_GRACE_S;
+}
+
+/**
+ * Leave this session's sandbox. With keep, and a grace period configured, it
+ * stays for the web view: an ".ended" marker holds its deletion time, and
+ * sweepSandboxes in the parent deletes both later. Otherwise it is deleted now.
+ */
+void leaveSandbox(int keep) {
+    char marker[PATH_LEN + sizeof(ENDED_SUFFIX)];
+    char expires[32];
+    int fd = -1;
+
     if (gSession.sandbox[0] == '\0') {
         return;
     }
     if (chdir("/") == 0) {
-        removeTree(gSession.sandbox);
+        if (keep && sandboxGrace() > 0) {
+            snprintf(marker, sizeof(marker), "%s%s", gSession.sandbox, ENDED_SUFFIX);
+            fd = open(marker, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        }
+        if (fd >= 0) {
+            // The web view shows this deletion time; the sweep itself uses the marker's mtime.
+            snprintf(expires, sizeof(expires), "%lld\n", (long long)time(NULL) + sandboxGrace());
+            if (writeFull(fd, expires, strlen(expires)) < 0) {
+                close(fd);
+                fd = -1;
+                unlink(marker);
+                removeTree(gSession.sandbox);
+            } else {
+                close(fd);
+            }
+        } else {
+            removeTree(gSession.sandbox);
+        }
     }
     gSession.sandbox[0] = '\0';
+}
+
+/** Order ended sandboxes newest first. */
+static int cmpEndedDesc(const void *a, const void *b) {
+    time_t x = ((const struct endedBox *)a)->ended;
+    time_t y = ((const struct endedBox *)b)->ended;
+
+    return (x < y) - (x > y);
+}
+
+/**
+ * In the parent: delete ended sandboxes whose grace period is over, and the
+ * oldest ones beyond MYFTP_SANDBOX_MAX_ENDED, so lingering sandboxes cannot
+ * fill the disk however fast clients connect and leave.
+ */
+void sweepSandboxes(void) {
+    const char *parent = sandboxParent();
+    int maxEnded = envPositive("MYFTP_SANDBOX_MAX_ENDED", SANDBOX_DEFAULT_MAX_ENDED);
+    time_t now = time(NULL);
+    struct endedBox *boxes = NULL;
+    struct endedBox *grown;
+    size_t count = 0;
+    size_t cap = 0;
+    size_t len;
+    size_t i;
+    struct dirent *de;
+    struct stat st;
+    char path[PATH_MAX];
+    DIR *dp;
+
+    if (parent == NULL || (dp = opendir(parent)) == NULL) {
+        return;
+    }
+    while ((de = readdir(dp)) != NULL) {
+        len = strlen(de->d_name);
+        if (strncmp(de->d_name, SANDBOX_PREFIX, strlen(SANDBOX_PREFIX)) != 0 ||
+            len <= strlen(ENDED_SUFFIX) || len >= sizeof(boxes->name) ||
+            strcmp(de->d_name + len - strlen(ENDED_SUFFIX), ENDED_SUFFIX) != 0 ||
+            snprintf(path, sizeof(path), "%s/%s", parent, de->d_name) >= (int)sizeof(path) ||
+            stat(path, &st) < 0) {
+            continue;
+        }
+        if (count == cap) {
+            cap = cap ? cap * 2 : 32;
+            if ((grown = realloc(boxes, cap * sizeof(*boxes))) == NULL) {
+                break;
+            }
+            boxes = grown;
+        }
+        boxes[count].ended = st.st_mtime;
+        memcpy(boxes[count].name, de->d_name, len - strlen(ENDED_SUFFIX));
+        boxes[count].name[len - strlen(ENDED_SUFFIX)] = '\0';
+        count++;
+    }
+    closedir(dp);
+
+    qsort(boxes, count, sizeof(*boxes), cmpEndedDesc);
+    for (i = 0; i < count; i++) {
+        if (now - boxes[i].ended < sandboxGrace() && i < (size_t)maxEnded) {
+            continue;
+        }
+        // The sandbox first, so the viewer never sees one without its marker.
+        if (snprintf(path, sizeof(path), "%s/%s", parent, boxes[i].name) < (int)sizeof(path)) {
+            removeTree(path);
+            strcat(path, ENDED_SUFFIX);
+            unlink(path);
+        }
+    }
+    free(boxes);
 }
 
 /** Add one entry under the sandbox to the usage totals. */

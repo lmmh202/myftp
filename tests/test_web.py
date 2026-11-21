@@ -129,6 +129,14 @@ class ViewerTests(ViewerMixin, unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertEqual(json.loads(body), {"active": False})
 
+    def test_ended_session_is_marked(self):
+        with open(self.box + ".ended", "w") as f:
+            f.write("1800000600\n")
+        data = json.loads(self.get(f"/s/{TOKEN}/files")[2])
+        self.assertFalse(data["active"])
+        self.assertEqual(data["expiresAt"], 1_800_000_600)
+        self.assertEqual(len(data["entries"]), 4)
+
     def test_access_log_has_no_token(self):
         self.get(f"/s/{TOKEN}/files")
         self.stop_viewer()
@@ -139,7 +147,7 @@ class ViewerTests(ViewerMixin, unittest.TestCase):
 class LiveSessionTests(ViewerMixin, FtpTestCase):
     """The FTP server announces the link and the viewer follows the sandbox."""
 
-    extra_env = {"MYFTP_SANDBOX": "{tmp}/sessions"}
+    extra_env = {"MYFTP_SANDBOX": "{tmp}/sessions", "MYFTP_SANDBOX_GRACE": "60"}
 
     def setUp(self):
         self.web_url = None
@@ -170,7 +178,7 @@ class LiveSessionTests(ViewerMixin, FtpTestCase):
         status, _, body = self.get(path + "/files")
         return status, [e["path"] for e in json.loads(body).get("entries", [])]
 
-    def test_uploads_appear_and_vanish_at_logout(self):
+    def test_uploads_appear_and_stay_after_logout(self):
         ftp, path = self.login_with_link()
         self.assertEqual(self.entries(path), (200, ["blob.bin"]))
         ftp.storbinary("STOR note.txt", io.BytesIO(b"hi there"))
@@ -180,10 +188,16 @@ class LiveSessionTests(ViewerMixin, FtpTestCase):
         self.assertEqual(self.get(path + "/raw/blob.bin")[2], PAYLOAD)
         ftp.quit()
         for _ in range(100):
-            if self.get(path + "/files")[0] == 404:
-                return
+            status, _, body = self.get(path + "/files")
+            data = json.loads(body)
+            if not data["active"]:
+                break
             time.sleep(0.05)
-        self.fail("sandbox still visible after logout")
+        self.assertEqual(status, 200)
+        self.assertFalse(data["active"])
+        self.assertAlmostEqual(data["expiresAt"], time.time() + 60, delta=5)
+        self.assertEqual([e["path"] for e in data["entries"]], ["blob.bin", "dir", "note.txt"])
+        self.assertEqual(self.get(path + "/raw/note.txt")[2], b"hi there")
 
     def test_each_session_gets_its_own_link(self):
         _, first = self.login_with_link()

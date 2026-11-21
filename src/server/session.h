@@ -36,6 +36,9 @@
 #define SANDBOX_DEFAULT_QUOTA (10 * 1024 * 1024)
 #define SANDBOX_MAX_ENTRIES 100
 #define SANDBOX_TOKEN_BYTES 16
+#define SANDBOX_DEFAULT_GRACE_S 600
+#define SANDBOX_DEFAULT_MAX_ENDED 20
+#define SWEEP_INTERVAL_MS 30000
 #define STORE_QUOTA (-2)
 #define DEFAULT_MAX_CLIENTS 20
 #define DEFAULT_MAX_PER_IP 3
@@ -147,7 +150,8 @@ int resolvePath(const char *arg, int mode, char *out, size_t outSz);
 // sandbox.c
 int initSandboxes(void);
 int enterSandbox(void);
-void leaveSandbox(void);
+void leaveSandbox(int keep);
+void sweepSandboxes(void);
 off_t sandboxBytesLeft(int *entries);
 int sandboxCanCreate(void);
 const char *sandboxToken(void);

@@ -90,15 +90,22 @@ async function poll() {
   try {
     const res = await fetch(`${base}/files`, { cache: "no-store" });
     if (res.status === 404) {
-      setStatus("세션 종료됨", "ended");
-      $("hint").textContent = "FTP 접속이 끝나 이 세션 공간은 삭제되었습니다. 다시 접속하면 새 링크를 받습니다.";
+      setStatus("삭제됨", "ended");
+      $("hint").textContent = "이 세션 공간은 삭제되었습니다. 다시 접속하면 새 링크를 받습니다.";
       $("files").replaceChildren();
       $("empty").hidden = true;
       clearInterval(timer);
       return;
     }
-    render(await res.json());
-    setStatus("● 실시간", "live");
+    const data = await res.json();
+    render(data);
+    if (data.active) {
+      setStatus("● 실시간", "live");
+    } else {
+      const at = new Date(data.expiresAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      setStatus(`세션 종료됨 · ${at}에 삭제`, "ended");
+      $("hint").textContent = "FTP 접속이 끝났습니다. 삭제 전까지는 파일을 보고 내려받을 수 있습니다.";
+    }
   } catch {
     setStatus("연결 끊김, 재시도 중", "ended");
   }
