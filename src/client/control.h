@@ -34,6 +34,7 @@ void cleanupSendQuit(void);
 
 // control.c
 int readLine(int fd, char *buf, size_t cap);
+int readReply(int fd, char *buf, size_t cap);
 int getReplyCode(const char *line);
 void printReplyLine(const char *line);
 int sendFtpLine(const char *line);

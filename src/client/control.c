@@ -38,6 +38,30 @@ int readLine(int fd, char *buf, size_t cap) {
     return (int)i;
 }
 
+/**
+ * Read one complete reply. A multi-line reply ("123-" ... "123 ") has its
+ * earlier lines printed here; buf receives the final line, which holds the code.
+ */
+int readReply(int fd, char *buf, size_t cap) {
+    char code[4];
+    int n = readLine(fd, buf, cap);
+
+    if (n < 4 || buf[3] != '-') {
+        return n;
+    }
+    memcpy(code, buf, 3);
+    code[3] = '\0';
+    while (1) {
+        printReplyLine(buf);
+        if ((n = readLine(fd, buf, cap)) < 0) {
+            return -1;
+        }
+        if (strncmp(buf, code, 3) == 0 && (buf[3] == ' ' || buf[3] == '\0')) {
+            return n;
+        }
+    }
+}
+
 /** Parse the three-digit code at the start of a reply line. */
 int getReplyCode(const char *line) {
     if (line == NULL || strlen(line) < 3) {
@@ -76,7 +100,7 @@ int sendFtpLine(const char *line) {
         return -1;
     }
 
-    if (readLine(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
+    if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
         return -1;
     }
     printReplyLine(lineBuf);
@@ -107,7 +131,7 @@ int ftpLogin(void) {
             return -1;
         }
 
-        if (readLine(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
+        if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
             return -1;
         }
         printReplyLine(lineBuf);
@@ -136,7 +160,7 @@ int ftpLogin(void) {
                 return -1;
             }
 
-            if (readLine(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
+            if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
                 return -1;
             }
             printReplyLine(lineBuf);

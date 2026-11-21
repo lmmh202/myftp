@@ -15,7 +15,7 @@ void cleanupSendQuit(void) {
     if (gSockfd >= 0) {
         writeStr("QUIT\n");
         writeFull(gSockfd, "QUIT\n", 5);
-        if (readLine(gSockfd, lineBuf, sizeof(lineBuf)) >= 0) {
+        if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) >= 0) {
             printReplyLine(lineBuf);
         }
         shutdown(gSockfd, SHUT_RDWR);
@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
     snprintf(connMsg, sizeof(connMsg), "Connected to %s.\n", argv[1]);
     writeStr(connMsg);
 
-    if (readLine(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
+    if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
         close(sockfd);
         gSockfd = -1;
         return 1;

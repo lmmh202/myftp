@@ -549,6 +549,37 @@ class BundledClientTests(FtpTestCase):
         with open(os.path.join(self.local, name), "rb") as f:
             return f.read()
 
+    def test_multiline_replies_stay_in_sync(self):
+        # A scripted server answers with multi-line replies (RFC 959 "123-").
+        script = [
+            (None, "220-Welcome\r\n220-second line\r\n220 ready\r\n"),
+            ("USER", "331 Password required\r\n"),
+            ("PASS", "230-Extra info\r\n230-More info\r\n230 Logged in\r\n"),
+            ("PWD", '257-Note\r\n257 "/" is current directory\r\n'),
+            ("QUIT", "221 Bye\r\n"),
+        ]
+        received = []
+        with socket.create_server((HOST, 0)) as listener:
+            def serve():
+                conn, _ = listener.accept()
+                with conn, conn.makefile("rb") as rf:
+                    for expect, reply in script:
+                        if expect is not None:
+                            line = rf.readline().decode().strip()
+                            received.append(line)
+                        conn.sendall(reply.encode())
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+            done = subprocess.run(
+                [CLI, HOST, str(listener.getsockname()[1])],
+                input=f"{USER}\n{PASSWORD}\npwd\nquit\n", cwd=self.local,
+                capture_output=True, text=True, timeout=15)
+            t.join(5)
+        self.assertEqual([r.split()[0] for r in received], ["USER", "PASS", "PWD", "QUIT"])
+        self.assertIn("230 Logged in", done.stdout)
+        self.assertIn('257 "/" is current directory', done.stdout)
+        self.assertIn("221 Bye", done.stdout)
+
     def test_get_passive_then_active(self):
         out = self.run_cli("get blob.bin", "passive off", "get blob.bin")
         self.assertIn("PASV", out)

@@ -49,7 +49,7 @@ int finishDataCmd(size_t totalBytes, int isSend) {
     char okLine[BUF_SIZE];
     int code;
 
-    if (readLine(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
+    if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
         return -1;
     }
     printReplyLine(lineBuf);
@@ -118,7 +118,7 @@ int runDataFtpCmd(const char *ftpLine, int outFd, int inFd,
         return 1;
     }
 
-    if (readLine(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
+    if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
         close(dataConnfd);
         writeError("Error: socket I/O failed\n");
         return 1;

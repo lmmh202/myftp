@@ -89,7 +89,7 @@ int setupDataPort(void) {
         return -1;
     }
 
-    if (readLine(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
+    if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
         close(dataListenfd);
         return -1;
     }
