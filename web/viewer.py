@@ -8,6 +8,7 @@ uploaded content as anything but plain text or an attachment.
 import json
 import os
 import re
+import socketserver
 import stat
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -161,10 +162,20 @@ class Handler(BaseHTTPRequestHandler):
                   {"Content-Disposition": f'attachment; filename="{ascii_name}"'})
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self):
+        # HTTPServer.server_bind looks up the host name with socket.getfqdn, a reverse DNS
+        # query that can stall for many seconds where DNS is slow. Nothing here needs it.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "myftp-web"
+        self.server_port = self.server_address[1]
+
+
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080  # 0 lets the OS choose
-    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    server.daemon_threads = True
+    server = Server(("0.0.0.0", port), Handler)
     sys.stderr.write(f"myftp-web listening on :{server.server_address[1]}, sandboxes in {SESSIONS}\n")
     server.serve_forever()
 
