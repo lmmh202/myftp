@@ -75,6 +75,11 @@ int main(int argc, char **argv) {
     }
 
     initLogPath();
+    if (initSandboxes() < 0) {
+        writeStrFd(STDERR_FILENO, "MYFTP_SANDBOX error: cannot create it, or it is inside MYFTP_ROOT\n");
+        close(gListenfd);
+        return 1;
+    }
     logEvent("Server is started");
 
     while (1) {

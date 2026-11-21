@@ -31,7 +31,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 - The server `fork`s per connection, and each child handles one session. Per-session state lives in the single `gSession` (`struct session` in `src/server/session.h`); because each session is its own process, there is no locking. Only `gListenfd` and `gLogPath` are process-wide.
 - Commands flow from `processClientSession` (`session.c`, line-based reads) to `handleAuthCmd` (`auth.c`) before login or `dispatchFtpCmd` (`session.c`) after login, then to the `exec*` functions in the per-area modules.
-- `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` (or the start directory if unset) becomes the session root at login, and `logfile` is written next to the `srv` binary.
+- `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` (or the start directory if unset) becomes the session root at login. With `MYFTP_SANDBOX` set, `sandbox.c` instead copies `MYFTP_ROOT` into a per-session directory that becomes the root, enforces `MYFTP_QUOTA` and an entry limit on `STOR`/`APPE`/`MKD`, and deletes it when the session ends. `logfile` is written next to the `srv` binary.
 
 ### Client
 
@@ -53,7 +53,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ## Scope
 
-Security hardening is in scope so the server can run as a public read-only demo: confining paths to `MYFTP_ROOT`, rejecting FTP bounce in `PORT`, a read-only mode, and connection and idle limits. Password hashing, client UX, and TLS are out of scope. When a change lands, update the "한계" (limitations) section of the README in the same commit so it stays accurate.
+Security hardening is in scope so the server can run as a public read-only demo: confining paths to `MYFTP_ROOT`, rejecting FTP bounce in `PORT`, per-session sandboxes with a quota, and connection and idle limits. Password hashing, client UX, and TLS are out of scope. When a change lands, update the "한계" (limitations) section of the README in the same commit so it stays accurate.
 
 Check the course's rules on publishing assignments before making this repository public.
 

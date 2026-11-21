@@ -31,6 +31,8 @@ def sha(data):
 
 
 class FtpTestCase(unittest.TestCase):
+    extra_env = {}  # server environment on top of MYFTP_ROOT; values may use {tmp}
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="myftp-")
         self.conf = os.path.join(self.tmp, "conf")
@@ -52,6 +54,7 @@ class FtpTestCase(unittest.TestCase):
         # free_port() can race with other sockets, so retry if bind() fails.
         self.port = free_port()
         env = dict(os.environ, MYFTP_ROOT=self.data)
+        env.update({k: v.format(tmp=self.tmp) for k, v in self.extra_env.items()})
         self.proc = subprocess.Popen(
             [SRV, str(self.port)], cwd=self.conf, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -352,6 +355,78 @@ class PortBounceTests(FtpTestCase):
             hi, lo = divmod(listener.getsockname()[1], 256)
             ftp = self.login(False)
             self.assertTrue(self.port_reply(ftp, f"127,0,0,1,{hi},{lo}").startswith("200"))
+
+
+class SandboxTests(FtpTestCase):
+    """Each session works on its own copy of MYFTP_ROOT, deleted at logout."""
+
+    QUOTA = 1_000_000
+    extra_env = {"MYFTP_SANDBOX": "{tmp}/sessions", "MYFTP_QUOTA": str(QUOTA)}
+
+    def sessions(self):
+        return os.listdir(os.path.join(self.tmp, "sessions"))
+
+    def wait_for_no_sessions(self):
+        for _ in range(100):
+            if not self.sessions():
+                return
+            time.sleep(0.05)
+        self.fail(f"sandboxes left behind: {self.sessions()}")
+
+    def test_sessions_start_from_the_template_and_are_isolated(self):
+        a, b = self.login(), self.login()
+        a.storbinary("STOR mine.txt", io.BytesIO(b"a"))
+        a.delete("blob.bin")
+        self.assertNotIn("mine.txt", b.nlst())
+        self.assertEqual(sha(self.fetch(b, "blob.bin")), sha(PAYLOAD))
+        self.assertEqual(self.read("blob.bin"), PAYLOAD)
+        self.assertFalse(os.path.exists(self.path("mine.txt")))
+        self.assertEqual(len(self.sessions()), 2)
+
+    def test_sandbox_is_deleted_at_logout(self):
+        ftp = self.login()
+        ftp.storbinary("STOR mine.txt", io.BytesIO(b"a"))
+        ftp.quit()
+        other = self.login()
+        other.close()
+        self.wait_for_no_sessions()
+
+    def test_upload_over_quota_is_refused(self):
+        ftp = self.login()
+        left = self.QUOTA - len(PAYLOAD)
+        with self.assertRaises(ftplib.error_perm) as ctx:
+            ftp.storbinary("STOR big.bin", io.BytesIO(os.urandom(left + 1)))
+        self.assertTrue(str(ctx.exception).startswith("552"), ctx.exception)
+        ftp.sendcmd("TYPE I")
+        self.assertLessEqual(ftp.size("big.bin") + len(PAYLOAD), self.QUOTA)
+        ftp.delete("big.bin")
+        ftp.storbinary("STOR fits.bin", io.BytesIO(os.urandom(left)))
+        self.assertEqual(ftp.size("fits.bin"), left)
+
+    def test_entry_count_is_limited(self):
+        ftp = self.login()
+        with self.assertRaises(ftplib.error_perm) as ctx:
+            for i in range(200):
+                ftp.mkd(f"d{i}")
+        self.assertTrue(str(ctx.exception).startswith("552"), ctx.exception)
+        self.assertLessEqual(len(ftp.nlst()), 100)
+
+    def test_stale_sandboxes_are_removed_at_start(self):
+        stale = os.path.join(self.tmp, "sessions", "session-stale")
+        os.mkdir(stale)
+        self.proc.terminate()
+        self.proc.wait()
+        self.assertTrue(self.start_server())
+        self.assertFalse(os.path.exists(stale))
+
+    def test_sandbox_inside_root_is_rejected(self):
+        self.proc.terminate()
+        self.proc.wait()
+        env = dict(os.environ, MYFTP_ROOT=self.data,
+                   MYFTP_SANDBOX=os.path.join(self.data, "sessions"))
+        proc = subprocess.run([SRV, str(free_port())], cwd=self.conf, env=env,
+                              capture_output=True, timeout=5)
+        self.assertNotEqual(proc.returncode, 0)
 
 
 class MetadataTests(FtpTestCase):

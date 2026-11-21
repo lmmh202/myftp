@@ -31,6 +31,24 @@ static int xferWriteByte(int datafd, unsigned char b, size_t *total) {
     return 0;
 }
 
+/**
+ * Write upload bytes, never past the sandbox quota. left is the number of
+ * bytes still allowed, or -1 for no limit. Returns 0, -1 or STORE_QUOTA.
+ */
+static int storeWrite(int fd, const void *buf, size_t len, size_t *total, off_t *left) {
+    if (*left >= 0) {
+        if ((off_t)len > *left) {
+            return STORE_QUOTA;
+        }
+        *left -= (off_t)len;
+    }
+    if (writeFull(fd, buf, len) < 0) {
+        return -1;
+    }
+    *total += len;
+    return 0;
+}
+
 /** Send a file over the data channel, converting line endings in ASCII mode. */
 int execRetr(int connfd, char *fileName) {
     int fd;
@@ -172,6 +190,9 @@ int execStor(int connfd, char *fileName, int append) {
     int i;
     int pendingCr;
     int flags;
+    int rc;
+    int entries;
+    off_t left;
     struct stat st;
     char real[PATH_LEN];
 
@@ -196,6 +217,9 @@ int execStor(int connfd, char *fileName, int append) {
     }
     fd = -1;
     if (resolvePath(fileName, PATH_ENTRY, real, sizeof(real)) == 0) {
+        if (lstat(real, &st) < 0 && !sandboxCanCreate()) {
+            return sendReply(connfd, 552, "Exceeded storage allocation.");
+        }
         fd = open(real, flags, fmode);
     }
     if (fd < 0) {
@@ -239,81 +263,57 @@ int execStor(int connfd, char *fileName, int append) {
         return sendReply(connfd, 425, "Cannot open data connection.");
     }
 
+    // Measured after truncation, so the bytes kept in the target already count.
+    left = sandboxBytesLeft(&entries);
+
     total = 0;
     pendingCr = 0;
+    rc = 0;
 
-    while ((n = read(gSession.dataConnfd, readBuf, sizeof(readBuf))) > 0) {
+    while (rc == 0 && (n = read(gSession.dataConnfd, readBuf, sizeof(readBuf))) > 0) {
         if (gSession.transferType == 'I') {
-            if (writeFull(fd, readBuf, (size_t)n) < 0) {
-                close(fd);
-                closeDataConn();
-                return sendReply(connfd, 550, "Failed transmission.");
-            }
-            total += (size_t)n;
-        } else {
-            for (i = 0; i < n; i++) {
-                unsigned char c = (unsigned char)readBuf[i];
+            rc = storeWrite(fd, readBuf, (size_t)n, &total, &left);
+            continue;
+        }
+        // ASCII: CRLF becomes LF; any other CR is kept.
+        for (i = 0; rc == 0 && i < n; i++) {
+            unsigned char c = (unsigned char)readBuf[i];
 
-                // CR/LF conversion
-                if (pendingCr) {
-                    if (c == '\n') {
-                        char nl = '\n';
-                        if (writeFull(fd, &nl, 1) < 0) {
-                            close(fd);
-                            closeDataConn();
-                            return sendReply(connfd, 550,
-                                             "Failed transmission.");
-                        }
-                        total++;
-                    } else {
-                        char cr = '\r';
-                        if (writeFull(fd, &cr, 1) < 0) {
-                            close(fd);
-                            closeDataConn();
-                            return sendReply(connfd, 550,
-                                             "Failed transmission.");
-                        }
-                        total++;
-                        if (c != '\r') {
-                            if (writeFull(fd, &c, 1) < 0) {
-                                close(fd);
-                                closeDataConn();
-                                return sendReply(connfd, 550,
-                                                 "Failed transmission.");
-                            }
-                            total++;
-                        } else {
-                            pendingCr = 1;
-                            continue;
-                        }
-                    }
-                    pendingCr = 0;
-                } else if (c == '\r') {
+            if (pendingCr) {
+                pendingCr = 0;
+                if (c == '\n') {
+                    rc = storeWrite(fd, "\n", 1, &total, &left);
+                    continue;
+                }
+                rc = storeWrite(fd, "\r", 1, &total, &left);
+            }
+            if (rc == 0) {
+                if (c == '\r') {
                     pendingCr = 1;
                 } else {
-                    if (writeFull(fd, &c, 1) < 0) {
-                        close(fd);
-                        closeDataConn();
-                        return sendReply(connfd, 550, "Failed transmission.");
-                    }
-                    total++;
+                    rc = storeWrite(fd, &c, 1, &total, &left);
                 }
             }
         }
     }
-
-    if (gSession.transferType == 'A' && pendingCr) {
-        char cr = '\r';
-        if (writeFull(fd, &cr, 1) < 0) {
-            close(fd);
-            closeDataConn();
-            return sendReply(connfd, 550, "Failed transmission.");
-        }
-        total++;
+    if (rc == 0 && gSession.transferType == 'A' && pendingCr) {
+        rc = storeWrite(fd, "\r", 1, &total, &left);
     }
-
     close(fd);
+
+    if (rc == STORE_QUOTA) {
+        // Drain the rest so the client finishes sending and reads the reply.
+        while (read(gSession.dataConnfd, readBuf, sizeof(readBuf)) > 0) {
+        }
+    }
     closeDataConn();
+
+    if (rc == STORE_QUOTA) {
+        return sendReply(connfd, 552, "Exceeded storage allocation.");
+    }
+    if (rc < 0) {
+        return sendReply(connfd, 550, "Failed transmission.");
+    }
 
     return sendReplyLogged(connfd, 226, "Complete transmission.", total);
 }

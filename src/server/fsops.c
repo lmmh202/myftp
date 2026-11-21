@@ -51,6 +51,10 @@ int execMkd(int connfd, char *dirName) {
         return sendReply(connfd, 550, msg);
     }
 
+    if (!sandboxCanCreate()) {
+        return sendReply(connfd, 552, "Exceeded storage allocation.");
+    }
+
     if (resolvePath(dirName, PATH_ENTRY, real, sizeof(real)) < 0 || mkdir(real, 0755) < 0) {
         snprintf(msg, sizeof(msg), "%s: can't create directory.", dirName);
         return sendReply(connfd, 550, msg);

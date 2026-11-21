@@ -32,6 +32,9 @@
 #define PATH_ENTRY 1
 #define PORT_SYNTAX (-2)
 #define PORT_REFUSED (-3)
+#define SANDBOX_DEFAULT_QUOTA (10 * 1024 * 1024)
+#define SANDBOX_MAX_ENTRIES 100
+#define STORE_QUOTA (-2)
 
 extern char gLogPath[PATH_LEN + 300];
 extern int gListenfd;
@@ -54,6 +57,7 @@ struct session {
     char rnfrBuf[PATH_LEN];          // path saved between RNFR and RNTO
     int waitingRnto;                 // 1 if RNFR received, RNTO expected next
     char root[PATH_LEN];             // resolved root the client cannot leave; "" for "/"
+    char sandbox[PATH_LEN];          // this session's sandbox directory; "" if none
 };
 
 extern struct session gSession;
@@ -129,6 +133,13 @@ int execRnto(int connfd, char *newName);
 int initSessionRoot(void);
 int virtualCwd(char *out, size_t outSz);
 int resolvePath(const char *arg, int mode, char *out, size_t outSz);
+
+// sandbox.c
+int initSandboxes(void);
+int enterSandbox(void);
+void leaveSandbox(void);
+off_t sandboxBytesLeft(int *entries);
+int sandboxCanCreate(void);
 
 // meta.c
 int execSize(int connfd, const char *name);

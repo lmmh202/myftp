@@ -1,0 +1,225 @@
+// per-session sandbox directories and their storage quota
+
+// glibc declares nftw only with X/Open extensions, which must be on before any header.
+#define _GNU_SOURCE
+
+#include "session.h"
+
+#include <ftw.h>
+#include <limits.h>
+
+#define SANDBOX_PREFIX "session-"
+
+static off_t sUsage;                 // nftw accumulators for sandboxUsage
+static int sEntries;
+
+/** Return the sandbox parent directory from MYFTP_SANDBOX, or NULL if unset. */
+static const char *sandboxParent(void) {
+    const char *dir = getenv("MYFTP_SANDBOX");
+
+    return (dir != NULL && dir[0] != '\0') ? dir : NULL;
+}
+
+/** Remove one file system entry during a depth-first walk. */
+static int removeEntry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
+    (void)st;
+    (void)ftw;
+    if (flag == FTW_DP) {
+        rmdir(path);
+    } else {
+        unlink(path);
+    }
+    return 0;
+}
+
+/** Delete a directory tree without following symbolic links. */
+static void removeTree(const char *path) {
+    nftw(path, removeEntry, 16, FTW_DEPTH | FTW_PHYS);
+}
+
+/** Copy a regular file, keeping its permission bits. */
+static int copyFile(const char *src, const char *dst, mode_t mode) {
+    char buf[BUF_SIZE];
+    ssize_t n;
+    int in;
+    int out;
+    int rc = 0;
+
+    if ((in = open(src, O_RDONLY)) < 0) {
+        return -1;
+    }
+    if ((out = open(dst, O_WRONLY | O_CREAT | O_EXCL, mode & 0777)) < 0) {
+        close(in);
+        return -1;
+    }
+    while ((n = read(in, buf, sizeof(buf))) > 0) {
+        if (writeFull(out, buf, (size_t)n) < 0) {
+            rc = -1;
+            break;
+        }
+    }
+    if (n < 0) {
+        rc = -1;
+    }
+    close(in);
+    close(out);
+    return rc;
+}
+
+/** Copy the regular files and directories under src into dst; links are skipped. */
+static int copyTree(const char *src, const char *dst) {
+    DIR *dp;
+    struct dirent *de;
+    struct stat st;
+    char from[PATH_MAX];
+    char to[PATH_MAX];
+    int rc = 0;
+
+    if ((dp = opendir(src)) == NULL) {
+        return -1;
+    }
+    while (rc == 0 && (de = readdir(dp)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
+            continue;
+        }
+        if (snprintf(from, sizeof(from), "%s/%s", src, de->d_name) >= (int)sizeof(from) ||
+            snprintf(to, sizeof(to), "%s/%s", dst, de->d_name) >= (int)sizeof(to) ||
+            lstat(from, &st) < 0) {
+            rc = -1;
+        } else if (S_ISDIR(st.st_mode)) {
+            rc = (mkdir(to, 0755) == 0) ? copyTree(from, to) : -1;
+        } else if (S_ISREG(st.st_mode)) {
+            rc = copyFile(from, to, st.st_mode);
+        }
+    }
+    closedir(dp);
+    return rc;
+}
+
+/**
+ * Prepare MYFTP_SANDBOX at server start: create it, refuse a location inside
+ * MYFTP_ROOT (the copy would include itself), and delete sessions left behind
+ * by a crash. Returns 0 when sandboxes are disabled.
+ */
+int initSandboxes(void) {
+    const char *parent = sandboxParent();
+    const char *root = getenv("MYFTP_ROOT");
+    char realParent[PATH_MAX];
+    char realRoot[PATH_MAX];
+    char path[PATH_MAX];
+    DIR *dp;
+    struct dirent *de;
+    size_t len;
+
+    if (parent == NULL) {
+        return 0;
+    }
+    if ((mkdir(parent, 0700) < 0 && errno != EEXIST) || realpath(parent, realParent) == NULL) {
+        return -1;
+    }
+    if (root != NULL && realpath(root, realRoot) != NULL) {
+        len = strlen(realRoot);
+        if (strncmp(realParent, realRoot, len) == 0 &&
+            (realParent[len] == '/' || realParent[len] == '\0' || len == 1)) {
+            return -1;
+        }
+    }
+
+    if ((dp = opendir(realParent)) == NULL) {
+        return -1;
+    }
+    while ((de = readdir(dp)) != NULL) {
+        if (strncmp(de->d_name, SANDBOX_PREFIX, strlen(SANDBOX_PREFIX)) == 0 &&
+            snprintf(path, sizeof(path), "%s/%s", realParent, de->d_name) < (int)sizeof(path)) {
+            removeTree(path);
+        }
+    }
+    closedir(dp);
+    return 0;
+}
+
+/**
+ * Create this session's sandbox from the MYFTP_ROOT template and enter it.
+ * Without MYFTP_ROOT the sandbox starts empty. Does nothing when disabled.
+ */
+int enterSandbox(void) {
+    const char *parent = sandboxParent();
+    const char *root = getenv("MYFTP_ROOT");
+    char realParent[PATH_MAX];
+    char dir[PATH_LEN];
+
+    gSession.sandbox[0] = '\0';
+    if (parent == NULL) {
+        return 0;
+    }
+    // Absolute, so leaveSandbox still finds it after the session changes directory.
+    if (realpath(parent, realParent) == NULL ||
+        snprintf(dir, sizeof(dir), "%s/%sXXXXXX", realParent, SANDBOX_PREFIX) >= (int)sizeof(dir) ||
+        mkdtemp(dir) == NULL) {
+        return -1;
+    }
+    strcpy(gSession.sandbox, dir);
+    if ((root != NULL && copyTree(root, dir) < 0) || chdir(dir) < 0) {
+        leaveSandbox();
+        return -1;
+    }
+    return 0;
+}
+
+/** Delete this session's sandbox, if it has one. */
+void leaveSandbox(void) {
+    if (gSession.sandbox[0] == '\0') {
+        return;
+    }
+    if (chdir("/") == 0) {
+        removeTree(gSession.sandbox);
+    }
+    gSession.sandbox[0] = '\0';
+}
+
+/** Add one entry under the sandbox to the usage totals. */
+static int countEntry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
+    (void)path;
+    (void)flag;
+    if (ftw->level > 0) {
+        sEntries++;
+        if (S_ISREG(st->st_mode)) {
+            sUsage += st->st_size;
+        }
+    }
+    return 0;
+}
+
+/** Return the byte quota of a sandbox, from MYFTP_QUOTA or the default. */
+static off_t sandboxQuota(void) {
+    const char *v = getenv("MYFTP_QUOTA");
+    long long q = (v != NULL) ? atoll(v) : 0;
+
+    return q > 0 ? (off_t)q : (off_t)SANDBOX_DEFAULT_QUOTA;
+}
+
+/**
+ * Return how many more bytes this session may store, or -1 when there is no
+ * limit. *entries receives the number of files and directories in use.
+ */
+off_t sandboxBytesLeft(int *entries) {
+    off_t quota;
+
+    *entries = 0;
+    if (gSession.sandbox[0] == '\0') {
+        return -1;
+    }
+    sUsage = 0;
+    sEntries = 0;
+    nftw(gSession.sandbox, countEntry, 16, FTW_PHYS);
+    *entries = sEntries;
+    quota = sandboxQuota();
+    return sUsage >= quota ? 0 : quota - sUsage;
+}
+
+/** Return whether this session may create one more file or directory. */
+int sandboxCanCreate(void) {
+    int entries;
+
+    return sandboxBytesLeft(&entries) != 0 && entries < SANDBOX_MAX_ENTRIES;
+}
