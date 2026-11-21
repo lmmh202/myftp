@@ -398,6 +398,15 @@ int dispatchUserCmd(int uargc, char **uargv) {
         return handleFileQuery(uargc, uargv, "MDTM");
     } else if (strcmp(cmd, "passive") == 0) {
         return handlePassive(uargc, uargv);
+    } else if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0) {
+        writeStr("ls [-a|-l|-al] [path]   list names        dir [path]          long listing\n"
+                 "cd <dir>, pwd           change, show dir  mkdir/rmdir <dir>   make, remove dirs\n"
+                 "get <file>              download          put <file>          upload\n"
+                 "reget, reput <file>     resume transfer   delete <file>       remove files\n"
+                 "rename <from> <to>      rename            size, modtime <f>   file info\n"
+                 "bin, ascii, type        transfer mode     passive [on|off]    data channel\n"
+                 "quit                    disconnect\n");
+        return 0;
     } else if (strcmp(cmd, "quit") == 0) {
         if (handleQuit(uargc, uargv) != 0) {
             return 1;

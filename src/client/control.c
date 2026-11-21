@@ -108,8 +108,11 @@ int sendFtpLine(const char *line) {
     return getReplyCode(lineBuf);
 }
 
-/** Prompt for a username and password and log in with USER and PASS. */
-int ftpLogin(void) {
+/**
+ * Log in with USER and PASS. A user or password given on the command line is
+ * used once instead of prompting; if that login fails, the client gives up.
+ */
+int ftpLogin(const char *user, const char *pass) {
     char nameBuf[BUF_SIZE];
     char passBuf[BUF_SIZE];
     char lineBuf[BUF_SIZE];
@@ -118,11 +121,15 @@ int ftpLogin(void) {
     int code;                        // 331 / 430 / 230 / 530
 
     while (1) {
-        writeStr("Name : ");
-        if (fgets(nameBuf, (int)sizeof(nameBuf), stdin) == NULL) {
-            return -1;
+        if (user != NULL) {
+            snprintf(nameBuf, sizeof(nameBuf), "%s", user);
+        } else {
+            writeStr("Name : ");
+            if (fgets(nameBuf, (int)sizeof(nameBuf), stdin) == NULL) {
+                return -1;
+            }
+            stripNewline(nameBuf);
         }
-        stripNewline(nameBuf);
 
         snprintf(echoBuf, sizeof(echoBuf), "USER %s\n", nameBuf);
         writeStr(echoBuf);
@@ -137,22 +144,23 @@ int ftpLogin(void) {
         printReplyLine(lineBuf);
         code = getReplyCode(lineBuf);
 
-        if (code == 530) {
+        if (code == 530 || (user != NULL && code != 331)) {
             return -1;
-        }
-        if (code == 430) {
-            continue;
         }
         if (code != 331) {
             continue;
         }
 
         while (1) {
-            writeStr("Password: ");
-            if (fgets(passBuf, (int)sizeof(passBuf), stdin) == NULL) {
-                return -1;
+            if (pass != NULL) {
+                snprintf(passBuf, sizeof(passBuf), "%s", pass);
+            } else {
+                writeStr("Password: ");
+                if (fgets(passBuf, (int)sizeof(passBuf), stdin) == NULL) {
+                    return -1;
+                }
+                stripNewline(passBuf);
             }
-            stripNewline(passBuf);
 
             writeStr("PASS ********\n");
             snprintf(sendBuf, sizeof(sendBuf), "PASS %s\n", passBuf);
@@ -169,7 +177,7 @@ int ftpLogin(void) {
             if (code == 230) {
                 return 0;
             }
-            if (code == 530) {
+            if (code == 530 || pass != NULL || user != NULL) {
                 return -1;
             }
             if (code == 430) {

@@ -608,6 +608,43 @@ class BundledClientTests(FtpTestCase):
         with open(os.path.join(self.local, name), "rb") as f:
             return f.read()
 
+    def test_host_name_and_login_option(self):
+        done = subprocess.run(
+            [CLI, "-u", f"{USER}:{PASSWORD}", "localhost", str(self.port)],
+            input="help\nls\nquit\n", cwd=self.local,
+            capture_output=True, text=True, timeout=30)
+        self.assertIn("230 User demo logged in.", done.stdout)
+        self.assertIn("get <file>", done.stdout)
+        self.assertIn("blob.bin", done.stdout)
+        self.assertNotIn(PASSWORD, done.stdout)
+
+    def test_wrong_login_option_exits(self):
+        done = subprocess.run(
+            [CLI, "-u", f"{USER}:wrong", HOST, str(self.port)], input="",
+            capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("ftp>", done.stdout)
+
+    def test_unknown_host_fails_cleanly(self):
+        done = subprocess.run([CLI, "no-such-host.invalid", "21"], input="",
+                              capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Cannot connect", done.stderr)
+
+    def test_keepalive_outlasts_idle_timeout(self):
+        self.proc.terminate()
+        self.proc.wait()
+        self.extra_env = {"MYFTP_IDLE_TIMEOUT": "2"}
+        self.assertTrue(self.start_server())
+        cli = subprocess.Popen(
+            [CLI, "-u", f"{USER}:{PASSWORD}", HOST, str(self.port)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            cwd=self.local, text=True, env=dict(os.environ, MYFTP_KEEPALIVE="1"))
+        time.sleep(3.5)  # longer than the server's idle timeout, with no input
+        out, _ = cli.communicate("pwd\nquit\n", timeout=30)
+        self.assertNotIn("421", out)
+        self.assertIn('257 "/" is current directory', out)
+
     def test_multiline_replies_stay_in_sync(self):
         # A scripted server answers with multi-line replies (RFC 959 "123-").
         script = [

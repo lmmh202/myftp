@@ -13,6 +13,8 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <netdb.h>
+#include <poll.h>
 #include "io.h"
 
 #define BUF_SIZE 1024
@@ -21,6 +23,8 @@
 #define DATA_PORT_MIN 10001
 #define DATA_PORT_MAX 60000
 #define DATA_PORT_TRIES 200
+#define KEEPALIVE_S 60               // NOOP interval while waiting for input
+#define KEEPALIVE_MAX_S (30 * 60)    // stop keeping an unattended session alive
 
 extern int gSockfd;
 extern char gTransferType;
@@ -38,7 +42,7 @@ int readReply(int fd, char *buf, size_t cap);
 int getReplyCode(const char *line);
 void printReplyLine(const char *line);
 int sendFtpLine(const char *line);
-int ftpLogin(void);
+int ftpLogin(const char *user, const char *pass);
 
 // datachan.c
 char *convertAddrToStr(unsigned long ipAddr, unsigned int port);
