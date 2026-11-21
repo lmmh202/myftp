@@ -19,6 +19,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <poll.h>
+#include <sys/time.h>
 #include "io.h"
 
 #define BUF_SIZE 4096
@@ -35,6 +36,12 @@
 #define SANDBOX_DEFAULT_QUOTA (10 * 1024 * 1024)
 #define SANDBOX_MAX_ENTRIES 100
 #define STORE_QUOTA (-2)
+#define DEFAULT_MAX_CLIENTS 20
+#define DEFAULT_MAX_PER_IP 3
+#define MAX_CLIENTS_CAP 256
+#define DEFAULT_IDLE_TIMEOUT_S 300
+#define DEFAULT_DATA_TIMEOUT_S 60
+#define AUTH_FAIL_DELAY_S 1
 
 extern char gLogPath[PATH_LEN + 300];
 extern int gListenfd;
@@ -63,6 +70,7 @@ struct session {
 extern struct session gSession;
 
 // main.c
+int envPositive(const char *name, int def);
 void sigchldHandler(int signo);
 void sigintHandler(int signo);
 
@@ -99,6 +107,7 @@ void logCmdLine(const char *line);
 void closeDataConn(void);
 int dataChannelReady(void);
 int attachDataConn(void);
+void setDataTimeout(int fd);
 int execPasv(int connfd, int extended, const char *arg);
 char *convertStrToAddr(char *str, unsigned int *port);
 int execPort(const char *line);

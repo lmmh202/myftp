@@ -203,6 +203,26 @@ int dispatchFtpCmd(int connfd, char *cmd, char *arg1, char *arg2,
     return rc;
 }
 
+/**
+ * Read the next command bytes, waiting at most MYFTP_IDLE_TIMEOUT seconds.
+ * On timeout, reply 421 and return 0 as if the client had disconnected.
+ */
+static int readCommand(int connfd, char *buf, size_t len) {
+    struct pollfd pfd;
+    int timeoutMs = envPositive("MYFTP_IDLE_TIMEOUT", DEFAULT_IDLE_TIMEOUT_S) * 1000;
+    int n;
+
+    pfd.fd = connfd;
+    pfd.events = POLLIN;
+    while ((n = poll(&pfd, 1, timeoutMs)) < 0 && errno == EINTR) {
+    }
+    if (n == 0) {
+        sendReply(connfd, 421, "Idle timeout, closing control connection.");
+        return 0;
+    }
+    return (int)read(connfd, buf, len);
+}
+
 /** Run one client session from the access check through the command loop. */
 void processClientSession(int connfd, const struct sockaddr_in *cliaddr) {
     char readBuf[BUF_SIZE * 4];      // sliding buffer; may hold partial FTP line
@@ -255,8 +275,8 @@ void processClientSession(int connfd, const struct sockaddr_in *cliaddr) {
     quitSession = 0;
 
     while (!quitSession &&
-           (nRead = (int)read(connfd, readBuf + bufLen,
-                              sizeof(readBuf) - bufLen - 1)) > 0) {
+           (nRead = readCommand(connfd, readBuf + bufLen,
+                                sizeof(readBuf) - bufLen - 1)) > 0) {
         bufLen += nRead;
         readBuf[bufLen] = '\0';
 

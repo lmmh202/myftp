@@ -296,6 +296,9 @@ int execStor(int connfd, char *fileName, int append) {
             }
         }
     }
+    if (rc == 0 && n < 0) {
+        rc = -1;                     // the data connection failed or stalled
+    }
     if (rc == 0 && gSession.transferType == 'A' && pendingCr) {
         rc = storeWrite(fd, "\r", 1, &total, &left);
     }

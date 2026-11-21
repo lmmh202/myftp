@@ -19,6 +19,16 @@ int dataChannelReady(void) {
     return gSession.dataConnfd >= 0 || gSession.pasvListenfd >= 0;
 }
 
+/** Fail data reads and writes that stall for MYFTP_DATA_TIMEOUT seconds. */
+void setDataTimeout(int fd) {
+    struct timeval tv;
+
+    tv.tv_sec = envPositive("MYFTP_DATA_TIMEOUT", DEFAULT_DATA_TIMEOUT_S);
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
 /** Accept the passive connection, ignoring peers other than the control client. */
 int attachDataConn(void) {
     struct pollfd pfd;
@@ -60,6 +70,7 @@ int attachDataConn(void) {
 
     close(gSession.pasvListenfd);
     gSession.pasvListenfd = -1;
+    setDataTimeout(fd);
     gSession.dataConnfd = fd;
     return 0;
 }
@@ -260,6 +271,7 @@ int execPort(const char *line) {
         return -1;
     }
 
+    setDataTimeout(datafd);
     gSession.dataConnfd = datafd;
     return 0;
 }

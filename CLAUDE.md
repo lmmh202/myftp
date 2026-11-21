@@ -30,6 +30,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 ### Server
 
 - The server `fork`s per connection, and each child handles one session. Per-session state lives in the single `gSession` (`struct session` in `src/server/session.h`); because each session is its own process, there is no locking. Only `gListenfd` and `gLogPath` are process-wide.
+- The parent (`main.c`) tracks live sessions in a table freed by the `SIGCHLD` handler and refuses connections over `MYFTP_MAX_CLIENTS`/`MYFTP_MAX_PER_IP` with `421`; touch that table only with `SIGCHLD` blocked. Sessions close after `MYFTP_IDLE_TIMEOUT` without a command, and data sockets fail after `MYFTP_DATA_TIMEOUT` without progress.
 - Commands flow from `processClientSession` (`session.c`, line-based reads) to `handleAuthCmd` (`auth.c`) before login or `dispatchFtpCmd` (`session.c`) after login, then to the `exec*` functions in the per-area modules.
 - `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` (or the start directory if unset) becomes the session root at login. With `MYFTP_SANDBOX` set, `sandbox.c` instead copies `MYFTP_ROOT` into a per-session directory that becomes the root, enforces `MYFTP_QUOTA` and an entry limit on `STOR`/`APPE`/`MKD`, and deletes it when the session ends. `logfile` is written next to the `srv` binary.
 
@@ -40,7 +41,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ### Tests
 
-`tests/test_ftp.py` starts the real `srv` and verifies it over TCP. `FtpTestCase` creates a temporary directory with the config files and data root for each test and starts the server on a free port, so new tests should inherit from it.
+`tests/test_ftp.py` starts the real `srv` and verifies it over TCP. `FtpTestCase` creates a temporary directory with the config files and data root for each test and starts the server on a free port, so new tests should inherit from it. It raises the connection limits by default because every test client comes from `127.0.0.1`; set `extra_env` (or restart the server as `LimitTests` does) to test other settings.
 
 ## Protocol behavior rules
 

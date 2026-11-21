@@ -193,6 +193,7 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
     if (strcmp(cmd, "USER") == 0) {
         if (arg1 == NULL || strlen(arg1) == 0) {
             gSession.authFailCount++;
+            sleep(AUTH_FAIL_DELAY_S);  // slow down password guessing
             if (gSession.authFailCount >= 3) {
                 sendReply(connfd, 530, "Failed to log-in");
                 logClient(gSession.clientUser, "LOG_FAIL");
@@ -212,6 +213,7 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
                 sendReply(connfd, 331, msg);
             } else {
                 gSession.authFailCount++;
+                sleep(AUTH_FAIL_DELAY_S);  // slow down password guessing
                 if (gSession.authFailCount >= 3) {
                     sendReply(connfd, 530, "Failed to log-in");
                     logClient(gSession.clientUser, "LOG_FAIL");
@@ -246,6 +248,7 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
         }
 
         gSession.authFailCount++;
+        sleep(AUTH_FAIL_DELAY_S);  // slow down password guessing
         if (gSession.authFailCount >= 3) {
             sendReply(connfd, 530, "Failed to log-in");
             logClient(gSession.clientUser, "LOG_FAIL");

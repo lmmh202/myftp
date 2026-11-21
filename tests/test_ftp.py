@@ -53,7 +53,9 @@ class FtpTestCase(unittest.TestCase):
     def start_server(self):
         # free_port() can race with other sockets, so retry if bind() fails.
         self.port = free_port()
-        env = dict(os.environ, MYFTP_ROOT=self.data)
+        # Every test client comes from 127.0.0.1, so lift the per-IP limit by default.
+        env = dict(os.environ, MYFTP_ROOT=self.data, MYFTP_MAX_CLIENTS="64",
+                   MYFTP_MAX_PER_IP="64")
         env.update({k: v.format(tmp=self.tmp) for k, v in self.extra_env.items()})
         self.proc = subprocess.Popen(
             [SRV, str(self.port)], cwd=self.conf, env=env,
@@ -427,6 +429,74 @@ class SandboxTests(FtpTestCase):
         proc = subprocess.run([SRV, str(free_port())], cwd=self.conf, env=env,
                               capture_output=True, timeout=5)
         self.assertNotEqual(proc.returncode, 0)
+
+
+class LimitTests(FtpTestCase):
+    """Connection counts, idle control connections and stalled transfers."""
+
+    def restart(self, **env):
+        self.proc.terminate()
+        self.proc.wait()
+        self.extra_env = env
+        self.assertTrue(self.start_server())
+
+    def greeting(self):
+        sock = socket.create_connection((HOST, self.port), 5)
+        self.addCleanup(sock.close)
+        return sock, sock.makefile("rb").readline().decode()
+
+    def open_session(self):
+        # A slot is freed only after the server reaps the session, which
+        # includes the readiness probe of start_server, so retry briefly.
+        for _ in range(100):
+            sock, line = self.greeting()
+            if line.startswith("220"):
+                return sock
+            sock.close()
+            time.sleep(0.05)
+        self.fail("no session slot became free")
+
+    def test_per_ip_limit(self):
+        self.restart(MYFTP_MAX_PER_IP="2")
+        first = self.open_session()
+        self.open_session()
+        self.assertTrue(self.greeting()[1].startswith("421"))
+        first.close()
+        self.open_session()
+
+    def test_total_limit(self):
+        self.restart(MYFTP_MAX_CLIENTS="1")
+        self.open_session()
+        self.assertTrue(self.greeting()[1].startswith("421"))
+
+    def test_idle_control_connection_is_closed(self):
+        self.restart(MYFTP_IDLE_TIMEOUT="1")
+        ftp = self.login()
+        time.sleep(1.5)
+        reply = ftp.getline()
+        self.assertTrue(reply.startswith("421"), reply)
+        self.assertEqual(ftp.sock.recv(1), b"")
+
+    def test_stalled_upload_fails(self):
+        self.restart(MYFTP_DATA_TIMEOUT="1")
+        ftp = self.login()
+        ftp.sendcmd("TYPE I")
+        data = ftp.transfercmd("STOR stalled.bin")
+        self.addCleanup(data.close)
+        data.sendall(b"partial")
+        time.sleep(1.5)
+        reply = ftp.getline()
+        self.assertTrue(reply.startswith("550"), reply)
+        self.assertEqual(ftp.sendcmd("NOOP")[:3], "200")
+
+    def test_failed_login_is_delayed(self):
+        ftp = ftplib.FTP(timeout=15)
+        ftp.connect(HOST, self.port)
+        self.addCleanup(ftp.close)
+        start = time.monotonic()
+        with self.assertRaises(ftplib.Error):
+            ftp.login(USER, "wrong")
+        self.assertGreaterEqual(time.monotonic() - start, 0.9)
 
 
 class MetadataTests(FtpTestCase):
