@@ -117,7 +117,7 @@ static int nlstOptionHasHidden(const char *option) {
 }
 
 /** Build an NLST or LIST listing in the session buffer. */
-int execNlst(char *option, char *pathArg) {
+int execNlst(char *option, const char *targetPath, const char *displayName) {
     DIR *dp;
     struct dirent *dirp;
     struct stat st;
@@ -125,7 +125,6 @@ int execNlst(char *option, char *pathArg) {
     int nameCount;                   // entries collected before qsort
     int showHidden;                  // NLST -a: include dotfiles
     int longFmt;                     // NLST -l: long listing lines
-    char targetPath[PATH_LEN];       // directory or file path to list
     char fullPath[PATH_LEN];         // path to one entry for stat()
     char buf[BUF_SIZE];
     int i;
@@ -144,13 +143,6 @@ int execNlst(char *option, char *pathArg) {
         }
     }
 
-    if (pathArg == NULL || strlen(pathArg) == 0) {
-        strcpy(targetPath, ".");
-    } else {
-        strncpy(targetPath, pathArg, PATH_LEN - 1);
-        targetPath[PATH_LEN - 1] = '\0';
-    }
-
     if (stat(targetPath, &st) < 0) {
         return -1;
     }
@@ -160,12 +152,12 @@ int execNlst(char *option, char *pathArg) {
             return -1;
         }
         if (longFmt) {
-            formatLongListLine(&st, targetPath, buf);
+            formatLongListLine(&st, displayName, buf);
             if (listAppend(buf) < 0) {
                 return -1;
             }
         } else {
-            if (listAppend(targetPath) < 0) {
+            if (listAppend(displayName) < 0) {
                 return -1;
             }
             if (listAppend("\n") < 0) {
@@ -201,15 +193,7 @@ int execNlst(char *option, char *pathArg) {
     qsort(names, (size_t)nameCount, sizeof(char *), cmpStr);
 
     for (i = 0; i < nameCount; i++) {
-        memset(fullPath, 0, sizeof(fullPath));
-        if (strcmp(targetPath, ".") == 0) {
-            strncpy(fullPath, names[i], PATH_LEN - 1);
-        } else {
-            strncpy(fullPath, targetPath, PATH_LEN - 1);
-            strncat(fullPath, "/", PATH_LEN - strlen(fullPath) - 1);
-            strncat(fullPath, names[i], PATH_LEN - strlen(fullPath) - 1);
-        }
-
+        snprintf(fullPath, sizeof(fullPath), "%s/%s", targetPath, names[i]);
         stat(fullPath, &st);
 
         if (longFmt) {
@@ -233,8 +217,8 @@ int execNlst(char *option, char *pathArg) {
 }
 
 /** Build a LIST listing by running NLST with -al. */
-int execList(char *pathArg) {
-    return execNlst("-al", pathArg);
+int execList(const char *targetPath, const char *displayName) {
+    return execNlst("-al", targetPath, displayName);
 }
 
 /** Send an NLST or LIST listing over the data channel. */
@@ -247,16 +231,9 @@ int execDirListXfer(int connfd, char *option, char *path, int isList) {
         return sendReply(connfd, 425, "Use PORT or PASV first.");
     }
 
-    if (path == NULL || path[0] == '\0') {
-        errName = ".";
-        strcpy(targetPath, ".");
-    } else {
-        errName = path;
-        strncpy(targetPath, path, PATH_LEN - 1);
-        targetPath[PATH_LEN - 1] = '\0';
-    }
-
-    if (stat(targetPath, &st) < 0) {
+    errName = (path == NULL || path[0] == '\0') ? "." : path;
+    if (resolvePath(errName, PATH_FOLLOW, targetPath, sizeof(targetPath)) < 0 ||
+        stat(targetPath, &st) < 0) {
         return send550NoSuchPath(connfd, errName);
     }
 
@@ -276,12 +253,12 @@ int execDirListXfer(int connfd, char *option, char *path, int isList) {
     }
 
     if (isList) {
-        if (execList(path) < 0) {
+        if (execList(targetPath, errName) < 0) {
             closeDataConn();
             return send550NoSuchPath(connfd, errName);
         }
     } else {
-        if (execNlst(option, path) < 0) {
+        if (execNlst(option, targetPath, errName) < 0) {
             closeDataConn();
             return send550NoSuchPath(connfd, errName);
         }

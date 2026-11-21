@@ -231,7 +231,7 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
         if (userMatch(gSession.clientUser, arg1) == 1) {
             const char *root = getenv("MYFTP_ROOT");
 
-            if (root != NULL && chdir(root) < 0) {
+            if ((root != NULL && chdir(root) < 0) || initSessionRoot() < 0) {
                 sendReply(connfd, 530, "Failed to log-in");
                 logClient(gSession.clientUser, "LOG_FAIL");
                 return -1;

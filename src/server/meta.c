@@ -5,6 +5,7 @@
 /** SIZE: byte size of a regular file (RFC 3659). */
 int execSize(int connfd, const char *name) {
     struct stat st;
+    char real[PATH_LEN];
     char msg[64];
 
     if (name == NULL) {
@@ -13,7 +14,8 @@ int execSize(int connfd, const char *name) {
     if (gSession.transferType != 'I') {
         return sendReply(connfd, 550, "SIZE requires binary mode.");
     }
-    if (stat(name, &st) < 0 || !S_ISREG(st.st_mode)) {
+    if (resolvePath(name, PATH_FOLLOW, real, sizeof(real)) < 0 ||
+        stat(real, &st) < 0 || !S_ISREG(st.st_mode)) {
         return send550NotFound(connfd, name);
     }
     snprintf(msg, sizeof(msg), "%lld", (long long)st.st_size);
@@ -23,12 +25,14 @@ int execSize(int connfd, const char *name) {
 /** MDTM: modification time as YYYYMMDDHHMMSS in UTC (RFC 3659). */
 int execMdtm(int connfd, const char *name) {
     struct stat st;
+    char real[PATH_LEN];
     char stamp[32];
 
     if (name == NULL) {
         return sendReply(connfd, 501, "File name is required.");
     }
-    if (stat(name, &st) < 0 || !S_ISREG(st.st_mode)) {
+    if (resolvePath(name, PATH_FOLLOW, real, sizeof(real)) < 0 ||
+        stat(real, &st) < 0 || !S_ISREG(st.st_mode)) {
         return send550NotFound(connfd, name);
     }
     strftime(stamp, sizeof(stamp), "%Y%m%d%H%M%S", gmtime(&st.st_mtime));

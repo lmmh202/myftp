@@ -41,6 +41,7 @@ int execRetr(int connfd, char *fileName) {
     unsigned char prevCr;
     int i;
     struct stat st;
+    char real[PATH_LEN];
 
     if (fileName == NULL || strlen(fileName) == 0) {
         return send550NotFound(connfd, "");
@@ -50,7 +51,10 @@ int execRetr(int connfd, char *fileName) {
         return sendReply(connfd, 425, "Use PORT or PASV first.");
     }
 
-    fd = open(fileName, O_RDONLY);
+    fd = -1;
+    if (resolvePath(fileName, PATH_FOLLOW, real, sizeof(real)) == 0) {
+        fd = open(real, O_RDONLY);
+    }
     if (fd < 0) {
         return send550NotFound(connfd, fileName);
     }
@@ -169,6 +173,7 @@ int execStor(int connfd, char *fileName, int append) {
     int pendingCr;
     int flags;
     struct stat st;
+    char real[PATH_LEN];
 
     if (fileName == NULL || strlen(fileName) == 0) {
         return send550NotFound(connfd, "");
@@ -184,11 +189,15 @@ int execStor(int connfd, char *fileName, int append) {
         fmode = S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IROTH;
     }
 
-    flags = O_RDWR | O_CREAT;
+    // O_NOFOLLOW: writing through a link could reach a file outside the root.
+    flags = O_RDWR | O_CREAT | O_NOFOLLOW;
     if (!append && gSession.restOffset == 0) {
         flags |= O_TRUNC;
     }
-    fd = open(fileName, flags, fmode);
+    fd = -1;
+    if (resolvePath(fileName, PATH_ENTRY, real, sizeof(real)) == 0) {
+        fd = open(real, flags, fmode);
+    }
     if (fd < 0) {
         return send550NotFound(connfd, fileName);
     }

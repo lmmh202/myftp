@@ -1,6 +1,7 @@
 """End-to-end tests: run the real server and talk to it over TCP."""
 import ftplib
 import hashlib
+import io
 import os
 import re
 import shutil
@@ -215,6 +216,103 @@ class RestartTests(FtpTestCase):
         ftp.sendcmd("TYPE A")
         with self.assertRaises(ftplib.error_perm):
             ftp.sendcmd("REST 5")
+
+
+class PathConfinementTests(FtpTestCase):
+    """The client must not reach anything outside MYFTP_ROOT (self.data)."""
+
+    def setUp(self):
+        super().setUp()
+        self.secret = os.path.join(self.tmp, "secret.txt")
+        with open(self.secret, "w") as f:
+            f.write("outside")
+        os.symlink(self.secret, self.path("leak.txt"))
+        os.symlink(self.tmp, self.path("outdir"))
+        os.mkdir(self.path("sub"))
+
+    def assert_refused(self, ftp, cmd):
+        with self.assertRaises(ftplib.error_perm, msg=cmd) as ctx:
+            ftp.sendcmd(cmd)
+        self.assertTrue(str(ctx.exception).startswith("550"), (cmd, ctx.exception))
+
+    def test_pwd_is_relative_to_root(self):
+        ftp = self.login()
+        self.assertEqual(ftp.pwd(), "/")
+        ftp.cwd("sub")
+        self.assertEqual(ftp.pwd(), "/sub")
+        ftp.cwd("/")
+        self.assertEqual(ftp.pwd(), "/")
+
+    def test_parent_of_root_is_root(self):
+        ftp = self.login()
+        ftp.cwd("..")
+        self.assertEqual(ftp.pwd(), "/")
+        ftp.sendcmd("CDUP")
+        self.assertEqual(ftp.pwd(), "/")
+        self.assertIn("blob.bin", ftp.nlst(".."))
+
+    def test_absolute_path_maps_to_root(self):
+        ftp = self.login()
+        ftp.cwd("sub")
+        self.assertEqual(sha(self.fetch(ftp, "/blob.bin")), sha(PAYLOAD))
+        with self.assertRaises(ftplib.error_perm):
+            self.fetch(ftp, self.secret)
+
+    def test_cannot_read_outside_root(self):
+        ftp = self.login()
+        for name in ("../secret.txt", "../conf/passwd", "sub/../../secret.txt", "leak.txt"):
+            with self.assertRaises(ftplib.error_perm, msg=name):
+                self.fetch(ftp, name)
+        ftp.sendcmd("TYPE I")
+        self.assert_refused(ftp, "SIZE leak.txt")
+        self.assert_refused(ftp, "MDTM ../secret.txt")
+
+    def test_cannot_enter_or_list_outside_root(self):
+        ftp = self.login()
+        self.assert_refused(ftp, "CWD outdir")
+        self.assertEqual(ftp.pwd(), "/")
+        with self.assertRaises(ftplib.error_perm):
+            ftp.nlst("outdir")
+        with self.assertRaises(ftplib.error_perm):
+            ftp.retrlines("LIST outdir", lambda line: None)
+
+    def test_cannot_write_outside_root(self):
+        ftp = self.login()
+        # ".." at the root stays at the root, so this lands inside it.
+        ftp.storbinary("STOR ../planted.txt", io.BytesIO(b"x"))
+        self.assertEqual(self.read("planted.txt"), b"x")
+        # outdir is a link to the parent of the root, so these would escape.
+        with self.assertRaises(ftplib.error_perm):
+            ftp.storbinary("STOR outdir/planted.txt", io.BytesIO(b"x"))
+        with self.assertRaises(ftplib.error_perm):
+            ftp.storbinary("STOR leak.txt", io.BytesIO(b"overwritten"))
+        self.assert_refused(ftp, "MKD outdir/newdir")
+        self.assert_refused(ftp, "DELE outdir/secret.txt")
+        self.assert_refused(ftp, "RMD outdir/data")
+        self.assert_refused(ftp, "RNFR outdir/secret.txt")
+        ftp.sendcmd("RNFR blob.bin")
+        self.assert_refused(ftp, "RNTO outdir/moved.bin")
+        self.assertTrue(os.path.isdir(self.data))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "planted.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "newdir")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "moved.bin")))
+        with open(self.secret) as f:
+            self.assertEqual(f.read(), "outside")
+
+    def test_dele_removes_link_not_target(self):
+        self.login().delete("leak.txt")
+        self.assertFalse(os.path.lexists(self.path("leak.txt")))
+        self.assertTrue(os.path.exists(self.secret))
+
+    def test_operations_inside_root_still_work(self):
+        ftp = self.login()
+        ftp.mkd("sub/inner")
+        ftp.storbinary("STOR sub/inner/a.txt", io.BytesIO(b"a"))
+        ftp.rename("sub/inner/a.txt", "/sub/b.txt")
+        self.assertEqual(self.read("sub/b.txt"), b"a")
+        ftp.delete("sub/b.txt")
+        ftp.rmd("/sub/inner")
+        self.assertEqual(os.listdir(self.path("sub")), [])
 
 
 class MetadataTests(FtpTestCase):

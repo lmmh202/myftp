@@ -31,7 +31,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 - The server `fork`s per connection, and each child handles one session. Per-session state lives in the single `gSession` (`struct session` in `src/server/session.h`); because each session is its own process, there is no locking. Only `gListenfd` and `gLogPath` are process-wide.
 - Commands flow from `processClientSession` (`session.c`, line-based reads) to `handleAuthCmd` (`auth.c`) before login or `dispatchFtpCmd` (`session.c`) after login, then to the `exec*` functions in the per-area modules.
-- `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` is the directory to change into after login, and `logfile` is written next to the `srv` binary.
+- `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` (or the start directory if unset) becomes the session root at login, and `logfile` is written next to the `srv` binary.
 
 ### Client
 
@@ -47,6 +47,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 - Unimplemented commands must get a `502` reply. Without a reply, clients hang.
 - The `REST` offset survives `PORT`/`PASV`/`EPSV` and is cleared by any other command. The logic is `keepsRest` in `dispatchFtpCmd`.
 - `NLST` sends one name per line, per the RFC. Standard clients depend on this, so do not output multiple columns.
+- Every client-supplied path must go through `resolvePath` (`path.c`) before touching the file system: `PATH_FOLLOW` for reading or entering an existing path, `PATH_ENTRY` for creating, deleting or renaming the entry itself. Paths are virtual: `/` is the session root, `..` at the root stays there, and `PWD` never shows the real path.
 - When adding a command, register it in `dispatchFtpCmd`, and update the `FEAT` reply and `keepsRest` if needed.
 
 ## Scope

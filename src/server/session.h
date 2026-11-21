@@ -28,6 +28,8 @@
 #define USER_NAME_LEN 64
 #define LOG_NAME "logfile"
 #define PASV_ACCEPT_TIMEOUT_MS 10000
+#define PATH_FOLLOW 0
+#define PATH_ENTRY 1
 
 extern char gLogPath[PATH_LEN + 300];
 extern int gListenfd;
@@ -49,6 +51,7 @@ struct session {
     size_t listLen;                  // used length of listBuf
     char rnfrBuf[PATH_LEN];          // path saved between RNFR and RNTO
     int waitingRnto;                 // 1 if RNFR received, RNTO expected next
+    char root[PATH_LEN];             // resolved root the client cannot leave; "" for "/"
 };
 
 extern struct session gSession;
@@ -106,8 +109,8 @@ int listAppend(const char *chunk);
 void getPermStr(const struct stat *st, char *permBuf);
 void fillOwnerGroupNames(const struct stat *st, char *userBuf, size_t userBufSz, char *grpBuf, size_t grpBufSz);
 void formatLongListLine(const struct stat *st, const char *name, char *buf);
-int execNlst(char *option, char *pathArg);
-int execList(char *pathArg);
+int execNlst(char *option, const char *targetPath, const char *displayName);
+int execList(const char *targetPath, const char *displayName);
 int execDirListXfer(int connfd, char *option, char *path, int isList);
 
 // fsops.c
@@ -119,6 +122,11 @@ int execDele(int connfd, char *fileName);
 int execRmd(int connfd, char *dirName);
 int execRnfr(int connfd, char *name);
 int execRnto(int connfd, char *newName);
+
+// path.c
+int initSessionRoot(void);
+int virtualCwd(char *out, size_t outSz);
+int resolvePath(const char *arg, int mode, char *out, size_t outSz);
 
 // meta.c
 int execSize(int connfd, const char *name);
