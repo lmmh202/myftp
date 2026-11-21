@@ -15,18 +15,20 @@
 
   <section>
     <h2>접속하기</h2>
-    <p>브라우저는 FTP를 지원하지 않으므로 터미널에서 접속합니다. 가장 쉬운 방법은 C로 만든 전용 클라이언트를 npm으로 실행하는 것입니다 (Node.js 18 이상, macOS, Linux). 데모 계정으로 자동 로그인하고 세션을 유지합니다.</p>
+    <p>브라우저는 FTP를 지원하지 않으므로 터미널에서 접속합니다. C로 만든 전용 클라이언트를 npm으로 바로 실행하세요. 데모 계정으로 자동 로그인하고, 명령을 입력하는 동안 세션이 계속 유지됩니다.</p>
     <pre><code>npx @lmmh202/ftp</code></pre>
-    <p>curl이나 FTP 클라이언트도 쓸 수 있습니다. 계정은 <code>demo</code> / <code>demo123</code>입니다.</p>
-    <pre><code>curl -u demo:demo123 ftp://ftp.hyeong.space:2121/hello.txt
-curl -u demo:demo123 -T notes.txt ftp://ftp.hyeong.space:2121/
-curl -v -u demo:demo123 --list-only ftp://ftp.hyeong.space:2121/</code></pre>
-    <p>FileZilla라면 호스트 <code>ftp.hyeong.space</code>, 포트 <code>2121</code>, 암호화 없는 일반 FTP로 설정합니다.</p>
+    <p class="muted">Node.js 18 이상이 설치된 macOS와 Linux에서 동작합니다 (Windows는 WSL). 접속한 뒤 <code>help</code>를 입력하면 명령 목록이 나옵니다.</p>
+
+    <h3>Node.js가 없다면: curl</h3>
+    <p>curl은 명령을 실행할 때마다 새로 로그인하므로, <strong>명령마다 새 세션과 새 링크가 만들어집니다.</strong> 앞 명령에서 올린 파일은 다음 명령의 세션에서 보이지 않습니다. 계정은 <code>demo</code> / <code>demo123</code>입니다.</p>
+    <pre><code>curl -v -u demo:demo123 -T notes.txt ftp://ftp.hyeong.space:2121/   # 업로드, -v 출력에서 링크 확인
+curl -u demo:demo123 ftp://ftp.hyeong.space:2121/hello.txt          # 다운로드</code></pre>
+    <p>curl이 끝나면 세션도 끝나지만, 그 세션의 링크는 10분 동안 열어 결과를 확인할 수 있습니다.</p>
   </section>
 
   <section>
     <h2>내 파일 실시간으로 보기</h2>
-    <p>로그인하면 서버가 세션 전용 링크를 알려 줍니다. 링크를 열어 두고 FTP로 파일을 올리거나 지우면 이 페이지에 바로 반영됩니다. curl처럼 명령마다 접속을 끊는 클라이언트도 <code>-v</code>로 링크를 확인한 뒤 10분 안에 열면 결과를 볼 수 있습니다.</p>
+    <p>로그인하면 서버가 세션 전용 링크를 알려 줍니다. 링크를 열어 두고 파일을 올리거나 지우면 이 페이지에 바로 반영됩니다.</p>
     <pre><code>230-Watch your files live: https://ftp.hyeong.space/s/…
 230 User demo logged in.</code></pre>
   </section>
