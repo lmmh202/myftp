@@ -36,6 +36,16 @@ curl -u demo:demo123 ftp://127.0.0.1:2121/hello.txt
 curl -u demo:demo123 -C - -o hello.txt ftp://127.0.0.1:2121/hello.txt
 ```
 
+실서버(OCI)에도 같은 데모가 떠 있습니다. 세션마다 격리된 공간이라 자유롭게 올리고 지워도 되며, 접속을 끊으면 사라집니다 (세션당 10MB). 브라우저는 FTP를 지원하지 않으므로 curl이나 FileZilla 같은 FTP 클라이언트를 사용하세요.
+
+```sh
+curl -u demo:demo123 ftp://ftp.hyeong.space:2121/hello.txt               # 다운로드
+curl -v -u demo:demo123 ftp://ftp.hyeong.space:2121/hello.txt            # 주고받는 FTP 명령까지 출력
+curl -u demo:demo123 --list-only ftp://ftp.hyeong.space:2121/            # 목록
+curl -u demo:demo123 -T notes.txt ftp://ftp.hyeong.space:2121/           # 업로드
+./cli ftp.hyeong.space 2121                                              # 한 세션에서 여러 명령 (make 후)
+```
+
 ## 동작 구조
 
 ```mermaid
