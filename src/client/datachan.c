@@ -119,6 +119,7 @@ int acceptDataConn(int listenfd, int *code) {
             return -1;
         }
         if (pfds[0].revents != 0) {
+            memset(&peer, 0, sizeof(peer)); // BSD may leave it unset if the peer is already gone
             len = sizeof(peer);
             fd = accept(listenfd, (struct sockaddr *)&peer, &len);
             if (fd >= 0 && isServerHost(&peer) && fcntl(fd, F_SETFL, 0) == 0) {
