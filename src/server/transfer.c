@@ -71,13 +71,13 @@ int execRetr(int connfd, char *fileName) {
 
     fd = -1;
     if (resolvePath(fileName, PATH_FOLLOW, real, sizeof(real)) == 0) {
-        fd = open(real, O_RDONLY);
+        fd = openResolved(real, O_RDONLY, 0);
     }
     if (fd < 0) {
         return send550NotFound(connfd, fileName);
     }
 
-    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+    if (fstat(fd, &st) < 0) {
         close(fd);
         return send550NotFound(connfd, fileName);
     }
@@ -189,7 +189,6 @@ int execStor(int connfd, char *fileName, int append) {
     mode_t fmode;
     int i;
     int pendingCr;
-    int flags;
     int rc;
     int entries;
     off_t left;
@@ -210,39 +209,33 @@ int execStor(int connfd, char *fileName, int append) {
         fmode = S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IROTH;
     }
 
-    // O_NOFOLLOW: writing through a link could reach a file outside the root.
-    flags = O_RDWR | O_CREAT | O_NOFOLLOW;
-    if (!append && gSession.restOffset == 0) {
-        flags |= O_TRUNC;
-    }
     fd = -1;
     if (resolvePath(fileName, PATH_ENTRY, real, sizeof(real)) == 0) {
-        if (lstat(real, &st) < 0 && !sandboxCanCreate()) {
+        if (statResolved(real, &st) < 0 && !sandboxCanCreate()) {
             return sendReply(connfd, 552, "Exceeded storage allocation.");
         }
-        fd = open(real, flags, fmode);
+        fd = openResolved(real, O_RDWR | O_CREAT, fmode);
     }
     if (fd < 0) {
         return send550NotFound(connfd, fileName);
     }
 
-    if (append || gSession.restOffset > 0) {
-        if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+    if (fstat(fd, &st) < 0) {
+        close(fd);
+        return send550NotFound(connfd, fileName);
+    }
+    if (append) {
+        lseek(fd, 0, SEEK_END);
+    } else if (gSession.restOffset > st.st_size) {
+        close(fd);
+        return sendReply(connfd, 550, "Restart offset is beyond end of file.");
+    } else {
+        // Drop the old content, or the stale bytes after the restart marker.
+        if (ftruncate(fd, gSession.restOffset) < 0) {
             close(fd);
-            return send550NotFound(connfd, fileName);
+            return sendReply(connfd, 550, "Failed transmission.");
         }
-        if (append) {
-            lseek(fd, 0, SEEK_END);
-        } else if (gSession.restOffset > st.st_size) {
-            close(fd);
-            return sendReply(connfd, 550, "Restart offset is beyond end of file.");
-        } else {
-            if (ftruncate(fd, gSession.restOffset) < 0) { // drop stale bytes after the marker
-                close(fd);
-                return sendReply(connfd, 550, "Failed transmission.");
-            }
-            lseek(fd, gSession.restOffset, SEEK_SET);
-        }
+        lseek(fd, gSession.restOffset, SEEK_SET);
     }
 
     if (gSession.transferType == 'A') {

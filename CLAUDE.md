@@ -55,14 +55,14 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ### Tests
 
-`tests/test_web.py` covers the viewer alone and together with the server. `tests/test_ftp.py` starts the real `srv` and verifies it over TCP. `FtpTestCase` creates a temporary directory with the config files and data root for each test and starts the server on a free port, so new tests should inherit from it. It raises the connection limits by default because every test client comes from `127.0.0.1`; set `extra_env` (or restart the server as `LimitTests` does) to test other settings.
+`tests/test_web.py` covers the viewer alone and together with the server. `tests/test_ftp.py` starts the real `srv` and verifies it over TCP. `FtpTestCase` creates a temporary directory with the config files and data root for each test and starts the server on a free port, so new tests should inherit from it. It raises the connection limits by default because every test client comes from `127.0.0.1`; set `extra_env` (or restart the server as `LimitTests` does) to test other settings. `tests/path_probe.c` calls the `path.c` helpers directly, because no client can time a change between resolving a path and using it.
 
 ## Protocol behavior rules
 
 - Unimplemented commands must get a `502` reply. Without a reply, clients hang.
 - The `REST` offset survives `PORT`/`PASV`/`EPSV` and is cleared by any other command. The logic is `keepsRest` in `dispatchFtpCmd`.
 - `NLST` sends one name per line, per the RFC. Standard clients depend on this, so do not output multiple columns.
-- Every client-supplied path must go through `resolvePath` (`path.c`) before touching the file system: `PATH_FOLLOW` for reading or entering an existing path, `PATH_ENTRY` for creating, deleting or renaming the entry itself. Paths are virtual: `/` is the session root, `..` at the root stays there, and `PWD` never shows the real path.
+- Every client-supplied path must go through `resolvePath` (`path.c`) before touching the file system: `PATH_FOLLOW` for reading or entering an existing path, `PATH_ENTRY` for creating, deleting or renaming the entry itself. The result may be stale by the time it is used, so pass it only to the helpers in `path.c` (`openResolved`, `openDirResolved`, `statResolved`, `statEntry`, `chdirResolved`, `mkdirResolved`, `unlinkResolved`, `renameResolved`), never to `open`, `stat` or `rename`: they walk from `gSession.rootFd` with `O_NOFOLLOW`, so a directory swapped for a link gets `550`. Paths are virtual: `/` is the session root, `..` at the root stays there, and `PWD` never shows the real path.
 - `PORT` only connects back to the control connection's IP on a port of 1024 or above; anything else gets `500` without a connection attempt.
 - When adding a command, register it in `dispatchFtpCmd`, and update the `FEAT` reply and `keepsRest` if needed.
 

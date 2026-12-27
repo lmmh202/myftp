@@ -15,7 +15,7 @@ int execSize(int connfd, const char *name) {
         return sendReply(connfd, 550, "SIZE requires binary mode.");
     }
     if (resolvePath(name, PATH_FOLLOW, real, sizeof(real)) < 0 ||
-        stat(real, &st) < 0 || !S_ISREG(st.st_mode)) {
+        statResolved(real, &st) < 0 || !S_ISREG(st.st_mode)) {
         return send550NotFound(connfd, name);
     }
     snprintf(msg, sizeof(msg), "%lld", (long long)st.st_size);
@@ -32,7 +32,7 @@ int execMdtm(int connfd, const char *name) {
         return sendReply(connfd, 501, "File name is required.");
     }
     if (resolvePath(name, PATH_FOLLOW, real, sizeof(real)) < 0 ||
-        stat(real, &st) < 0 || !S_ISREG(st.st_mode)) {
+        statResolved(real, &st) < 0 || !S_ISREG(st.st_mode)) {
         return send550NotFound(connfd, name);
     }
     strftime(stamp, sizeof(stamp), "%Y%m%d%H%M%S", gmtime(&st.st_mtime));
