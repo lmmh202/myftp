@@ -9,14 +9,18 @@ char gLastReply[BUF_SIZE];           // most recent control reply line
 int gAbandonedXfer = 0;              // 1 while the replies of a given-up transfer may still come
 volatile sig_atomic_t gSigint = 0;   // set by SIGINT handler
 
-/** Read one line from fd, keeping at most cap - 1 bytes and dropping the rest of a longer line. */
+/**
+ * Read one line from the control connection, keeping at most cap - 1 bytes and
+ * dropping the rest of a longer line. Reads byte by byte, so nothing after the
+ * 234 reply to AUTH TLS can be taken from the unprotected stream.
+ */
 int readLine(int fd, char *buf, size_t cap) {
     size_t i = 0;
     char ch;
     ssize_t n;
 
     while (1) {
-        n = read(fd, &ch, 1);
+        n = netRead(fd, &ch, 1);
         if (n < 0) {
             return -1;
         }
@@ -117,7 +121,7 @@ int startFtpLine(const char *line) {
     if (writeFull(STDOUT_FILENO, line, strcspn(line, "\r\n")) == 0) {
         writeStr("\n");
     }
-    return writeFull(gSockfd, line, strlen(line));
+    return netWriteFull(gSockfd, line, strlen(line));
 }
 
 /** Echo an FTP command, send it on the control connection, and print one reply. */
@@ -186,7 +190,7 @@ int ftpLogin(const char *user, const char *pass) {
             continue;
         }
         writeStr("PASS ********\n");
-        if (writeFull(gSockfd, line, strlen(line)) < 0) {
+        if (netWriteFull(gSockfd, line, strlen(line)) < 0) {
             break;
         }
         code = readReplyCode();

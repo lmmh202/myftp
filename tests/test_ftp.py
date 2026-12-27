@@ -2296,20 +2296,24 @@ class ScriptedServer:
         with self.conn, self.conn.makefile("rb") as rf:
             self.reply("220 ready")
             for line in rf:
-                self.received.append(line)
-                verb, _, arg = line.rstrip(b"\r\n").partition(b" ")
-                verb = verb.decode("ascii", "replace")
-                script = self.replies.get(verb)
-                if script:
-                    answer = script.pop(0) if len(script) > 1 else script[0]
-                else:
-                    answer = getattr(self, "do_" + verb, self.DEFAULTS.get(verb, "200 ok"))
-                if callable(answer):
-                    answer = answer(self, arg) if script else answer(arg)
-                if answer is not None:
-                    self.reply(answer)
-                if verb == "QUIT":
+                if not self.run(line):
                     return
+
+    def run(self, line):
+        """Record and answer one command line. Returns False after QUIT."""
+        self.received.append(line)
+        verb, _, arg = line.rstrip(b"\r\n").partition(b" ")
+        verb = verb.decode("ascii", "replace")
+        script = self.replies.get(verb)
+        if script:
+            answer = script.pop(0) if len(script) > 1 else script[0]
+        else:
+            answer = getattr(self, "do_" + verb, self.DEFAULTS.get(verb, "200 ok"))
+        if callable(answer):
+            answer = answer(self, arg) if script else answer(arg)
+        if answer is not None:
+            self.reply(answer)
+        return verb != "QUIT"
 
     def do_PASV(self, arg):
         self.pasv = self.listen()
@@ -2355,8 +2359,8 @@ class ScriptedServer:
         return "226 Done"
 
 
-class ScriptedClientTests(unittest.TestCase):
-    """The bundled client against scripted servers, checking the bytes it sends."""
+class ScriptedClientCase(unittest.TestCase):
+    """Runs the bundled client against scripted servers."""
 
     SWITCHED = "Switching to passive mode"
 
@@ -2382,6 +2386,33 @@ class ScriptedClientTests(unittest.TestCase):
     def read_local(self, name):
         with open(os.path.join(self.local, name), "rb") as f:
             return f.read()
+
+    def start_cli(self, *args):
+        cli = subprocess.Popen(
+            [CLI, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            cwd=self.local,  # SIGINT may be ignored here, which a child would inherit
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        self.addCleanup(cli.stdout.close)
+        self.addCleanup(cli.stdin.close)
+        self.addCleanup(cli.wait)
+        self.addCleanup(cli.kill)
+        return cli
+
+    def interrupt_after(self, server, verb, cli, *commands):
+        """Give commands to a client and, once it waits for something after verb, press Ctrl-C."""
+        cli.stdin.write("".join(c + "\n" for c in commands).encode())
+        cli.stdin.flush()
+        deadline = time.monotonic() + 10
+        while verb not in server.verbs() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.5)
+        self.assertIsNone(cli.poll())
+        cli.send_signal(signal.SIGINT)
+        cli.wait(4)
+
+
+class ScriptedClientTests(ScriptedClientCase):
+    """The bundled client against scripted servers, checking the bytes it sends."""
 
     # Names
 
@@ -2530,17 +2561,6 @@ class ScriptedClientTests(unittest.TestCase):
         self.assertGreaterEqual(seconds, 4.9)
         self.assertLess(seconds, 10)
 
-    def start_cli(self, *args):
-        cli = subprocess.Popen(
-            [CLI, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            cwd=self.local,  # SIGINT may be ignored here, which a child would inherit
-            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
-        self.addCleanup(cli.stdout.close)
-        self.addCleanup(cli.stdin.close)
-        self.addCleanup(cli.wait)
-        self.addCleanup(cli.kill)
-        return cli
-
     def test_interrupt_ends_a_connection_attempt(self):
         with StalledListener(HOST) as silent:
             cli = self.start_cli(HOST, str(silent.port))
@@ -2554,15 +2574,7 @@ class ScriptedClientTests(unittest.TestCase):
             hi, lo = divmod(silent.port, 256)
             with ScriptedServer({"PASV": f"227 Passive (127,0,0,1,{hi},{lo})."}) as server:
                 cli = self.start_cli("-u", f"{USER}:{PASSWORD}", HOST, str(server.port))
-                cli.stdin.write(b"ls\n")
-                cli.stdin.flush()
-                deadline = time.monotonic() + 10
-                while "PASV" not in server.verbs() and time.monotonic() < deadline:
-                    time.sleep(0.05)
-                time.sleep(0.5)
-                self.assertIsNone(cli.poll())
-                cli.send_signal(signal.SIGINT)
-                cli.wait(4)
+                self.interrupt_after(server, "PASV", cli, "ls")
             self.assertEqual(server.verbs()[2:], ["PASV", "QUIT"])
 
     # Passive mode

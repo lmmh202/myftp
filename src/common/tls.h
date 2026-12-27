@@ -13,7 +13,9 @@ struct tlsConn;                      // one connection after its handshake
 int tlsBuilt(void);
 const char *tlsError(void);
 int tlsLoadServer(const char *certFile, const char *keyFile);
+int tlsLoadClient(const char *caFile);
 struct tlsConn *tlsAccept(int fd, int isData, long long timeoutMs);
+struct tlsConn *tlsConnect(int fd, const char *host, int isData, long long timeoutMs);
 ssize_t tlsRead(struct tlsConn *conn, void *buf, size_t len, int wait);
 int tlsWriteFull(struct tlsConn *conn, const void *buf, size_t len);
 int tlsPending(const struct tlsConn *conn);

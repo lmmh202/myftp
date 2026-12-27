@@ -11,11 +11,14 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import warnings
 
-from test_ftp import HOST, HOST6, HAS_IPV6, PASSWORD, PAYLOAD, ROOT, SRV, USER, FtpTestCase, RawSession, free_port
+from test_ftp import (CLI, HOST, HOST6, HAS_IPV6, PASSWORD, PAYLOAD, ROOT, SRV, USER, FtpTestCase, RawSession,
+                      ScriptedClientCase, ScriptedServer, free_port, reset)
 
 TEXT = b"line\n" * 40_000
+NOT_ENCRYPTED = "Not encrypted: passwords and files are sent in clear. Use -t for TLS.\n"
 
 
 def built_with_tls():
@@ -26,12 +29,12 @@ def built_with_tls():
     return "built without TLS" not in done.stderr
 
 
-def make_cert(folder, name="ftp"):
-    """Create a self-signed certificate for the loopback addresses; returns the paths of it and its key."""
+def make_cert(folder, name="ftp", names="DNS:localhost,IP:127.0.0.1,IP:::1"):
+    """Create a self-signed certificate, by default for the loopback addresses; returns the paths of it and its key."""
     cert, key = (os.path.join(folder, f"{name}.{ext}") for ext in ("crt", "key"))
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
                     "-subj", "/CN=localhost", "-keyout", key, "-out", cert,
-                    "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1"],
+                    "-addext", f"subjectAltName={names}"],
                    check=True, capture_output=True)
     return cert, key
 
@@ -70,6 +73,23 @@ class WithoutTlsTests(FtpTestCase):
                                   capture_output=True, text=True, timeout=10)
             self.assertEqual(done.returncode, 1, name)
             self.assertIn("built without TLS", done.stderr)
+
+    def run_cli(self, *args):
+        return subprocess.run([CLI, *args, "-u", f"{USER}:{PASSWORD}", HOST, str(self.port)], input="pwd\nquit\n",
+                              capture_output=True, text=True, timeout=30)
+
+    def test_client_says_that_a_session_is_not_encrypted(self):
+        done = self.run_cli()
+        self.assertEqual((done.returncode, done.stderr), (0, NOT_ENCRYPTED))
+        self.assertIn("230 ", done.stdout)
+
+    def test_client_without_tls_refuses_to_connect(self):
+        if built_with_tls():
+            self.skipTest("cli is built with TLS")
+        for args in ("-t",), ("-C", "/nonexistent"):
+            done = self.run_cli(*args)
+            self.assertEqual((done.returncode, done.stdout), (1, ""))
+            self.assertIn("this client was built without TLS", done.stderr)
 
 
 class RecordSession:
@@ -112,7 +132,9 @@ class RecordSession:
         return line.decode()
 
 
-class TlsTestCase(FtpTestCase):
+class NeedsTls:
+    """Skips the tests of a class without a TLS build, and makes a certificate for them."""
+
     @classmethod
     def setUpClass(cls):
         cls.missing = None
@@ -132,6 +154,8 @@ class TlsTestCase(FtpTestCase):
         if self.missing:
             self.skipTest(self.missing)
 
+
+class TlsTestCase(NeedsTls, FtpTestCase):
     def setUp(self):
         self.need_tls()
         self.extra_env = {"MYFTP_LOG": "{tmp}/log", "MYFTP_SANDBOX": "{tmp}/sessions",
@@ -682,6 +706,400 @@ class CertificateTests(TlsTestCase):
                              MYFTP_LOG=os.path.join(self.tmp, "refused"), **env))
                 self.assertEqual(done.returncode, 1)
                 self.assertIn(message, done.stderr)
+
+
+class ClientTests(TlsTestCase):
+    """The bundled client against srv."""
+
+    def run_cli(self, *commands, host=HOST, args=None):
+        done = subprocess.run(
+            [CLI, *(args or ("-C", self.cert)), "-u", f"{USER}:{PASSWORD}", host, str(self.port)],
+            input="\n".join([*commands, "quit", ""]), cwd=self.local, capture_output=True, text=True, timeout=40)
+        self.returncode = done.returncode
+        out = done.stdout + done.stderr
+        self.assertNotIn("Sanitizer", out)
+        self.assertNotIn(PASSWORD, out)
+        return out
+
+    def local_file(self, name, data=None):
+        path = os.path.join(self.local, name)
+        if data is not None:
+            with open(path, "wb") as f:
+                f.write(data)
+        with open(path, "rb") as f:
+            return f.read()
+
+    def test_transfers(self):
+        for host in ("localhost", HOST, HOST6) if HAS_IPV6 else (HOST,):
+            for mode in "on", "off":
+                with self.subTest(host=host, passive=mode):
+                    self.local_file("up.bin", PAYLOAD)
+                    self.local_file("down.bin", b"")
+                    out = self.run_cli(f"passive {mode}", "ls", "dir", "put up.bin", "rename up.bin down.bin",
+                                       "get down.bin", "get blob.bin", host=host)
+                    self.assertEqual(self.returncode, 0)
+                    self.assertEqual(out.count("226 "), 5, out)
+                    self.assertNotIn("Error", out)
+                    self.assertNotIn("Switching", out)
+                    self.assertNotIn("Not encrypted", out)
+                    self.assertEqual(self.local_file("down.bin"), PAYLOAD)
+                    self.assertEqual(self.local_file("blob.bin"), PAYLOAD)
+        self.assertNotIn("TLS data connection:", self.log())
+
+    def test_resume(self):
+        for mode in "on", "off":
+            with self.subTest(passive=mode):
+                self.local_file("blob.bin", PAYLOAD[:1000])
+                self.local_file("up.bin", PAYLOAD[:2000])
+                self.run_cli(f"passive {mode}", "reget blob.bin", "put up.bin", "rename up.bin part")
+                self.assertEqual(self.local_file("blob.bin"), PAYLOAD)
+        # reput needs both parts in one session, because each session has its own files
+        self.local_file("blob.bin", PAYLOAD + b"more")
+        out = self.run_cli("reput blob.bin", "size blob.bin")
+        self.assertIn("OK. 4 bytes is sent.", out)
+        self.assertIn(f"213 {len(PAYLOAD) + 4}", out)
+
+    def test_ascii(self):
+        self.local_file("text", TEXT)
+        out = self.run_cli("ascii", "put text", "rename text back", "get back", "bin", "size back")
+        self.assertEqual(self.local_file("back").replace(b"\r\n", b"\n"), TEXT)
+        self.assertEqual(out.count("226 "), 2)
+
+    def test_server_that_requires_tls(self):
+        self.restart(MYFTP_TLS_REQUIRED="1")
+        self.assertEqual(self.run_cli("passive off", "ls", "passive on", "ls").count("226 "), 2)
+
+    def test_keepalive(self):
+        self.restart(MYFTP_IDLE_TIMEOUT="2")
+        with subprocess.Popen([CLI, "-C", self.cert, "-u", f"{USER}:{PASSWORD}", HOST, str(self.port)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, env=dict(os.environ, MYFTP_KEEPALIVE="1")) as cli:
+            time.sleep(3.5)  # longer than the server's idle timeout, with no input
+            out = cli.communicate("pwd\nquit\n", timeout=30)[0]
+        self.assertNotIn("421", out)
+        self.assertIn('257 "/"', out)
+
+    def test_system_list_from_the_environment(self):
+        for path, ok in (self.cert, True), ("/nonexistent", False):
+            with self.subTest(path=path), unittest.mock.patch.dict(os.environ, SSL_CERT_FILE=path):
+                out = self.run_cli("pwd", args=("-t",))
+                self.assertEqual((self.returncode == 0, "230 " in out), (ok, ok), out)
+                self.assertEqual("SSL_CERT_FILE" in out, not ok)
+                self.assertEqual("Connected" in out, ok)
+
+    def test_unusable_ca_file(self):
+        for path in "/nonexistent", self.key:
+            out = self.run_cli("pwd", args=("-C", path))
+            self.assertEqual(self.returncode, 1)
+            self.assertIn(path, out)
+            self.assertNotIn("Connected", out)
+
+
+class TlsScriptedServer(ScriptedServer):
+    """The scripted server with TLS from Python's ssl module, which knows nothing of tls.c.
+
+    Like vsftpd it refuses data connections that do not resume the control session, and it sends
+    session tickets on them, which a client that only uploads never asked for.
+    """
+
+    class Socket(ssl.SSLSocket):
+        def __exit__(self, kind, *exc):
+            if kind is None:
+                self.unwrap()  # sends close_notify and waits for the client's
+            self.close()
+
+    def __init__(self, cert, replies=None, host=HOST, after_234=b"", data_cert=None, version=None):
+        super().__init__(replies, host)
+        self.after_234 = after_234
+        self.context = self.make_context(cert, version)
+        self.data_context = self.make_context(data_cert, version) if data_cert else self.context
+        self.need_reuse = data_cert is None
+        self.reused = []
+        self.error = None
+
+    def make_context(self, cert, version):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*cert)
+        context.sslsocket_class = self.Socket
+        if version:
+            context.maximum_version = version
+        return context
+
+    def wrap(self, sock, context):
+        return context.wrap_socket(sock, server_side=True, suppress_ragged_eofs=False)
+
+    def serve(self):
+        self.conn, _ = self.listener.accept()
+        self.conn.settimeout(30)
+        self.reply("220 ready")
+        try:
+            line = b""
+            while byte := self.conn.recv(1):
+                line += byte
+                if byte == b"\n":
+                    if not self.run(line):
+                        break
+                    line = b""
+        except OSError as e:
+            self.error = e
+        self.conn.close()
+
+    def do_AUTH(self, arg):
+        self.conn.sendall(b"234 go ahead\r\n" + self.after_234)
+        self.conn = self.wrap(self.conn, self.context)
+
+    def open_data(self):
+        data = self.wrap(super().open_data(), self.data_context)
+        self.reused.append(data.session_reused)
+        if self.need_reuse and not data.session_reused:
+            data.close()
+            raise OSError("the data connection does not resume the control session")
+        return data
+
+
+class ScriptedTlsTests(NeedsTls, ScriptedClientCase):
+    """The bundled client against servers that misbehave, and against another TLS server."""
+
+    LOGIN = ["AUTH", "PBSZ", "PROT", "USER", "PASS"]
+
+    def setUp(self):
+        self.need_tls()
+        super().setUp()
+
+    def run_tls(self, server, *commands, cert=None, host=None):
+        out = self.run_cli(server, *commands, login=(), host=host,
+                           args=("-C", cert or self.cert, "-u", f"{USER}:{PASSWORD}"))
+        self.assertNotIn(PASSWORD, out)
+        self.assertNotIn("Not encrypted", out)
+        return out
+
+    def server(self, replies=None, cert=None, **options):
+        return TlsScriptedServer(cert or (self.cert, self.key), replies, **options)
+
+    def other_cert(self, names="DNS:localhost,IP:127.0.0.1"):
+        return make_cert(self.local, "other", names)
+
+    def assert_no_login(self, server, out):
+        self.assertNotEqual(self.returncode, 0, out)
+        self.assertFalse({"USER", "PASS"} & set(server.verbs()), server.received)
+        self.assertIn("Error: ", out)
+
+    # Another implementation
+
+    def test_data_connections_resume_the_control_session(self):
+        self.write_local("up.bin")
+        for version in ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3:
+            for host, mode, setup in ((HOST, "on", "PASV"), (HOST, "off", "PORT"), (HOST6, "on", "EPSV"),
+                                      (HOST6, "off", "EPRT")):
+                if host == HOST6 and not HAS_IPV6:
+                    continue
+                with self.subTest(version=version, setup=setup), self.server(host=host, version=version) as server:
+                    out = self.run_tls(server, f"passive {mode}", "get blob.bin", "put up.bin", "ls")
+                    self.assertEqual(server.verbs(), [*self.LOGIN, setup, "RETR", setup, "STOR", setup, "NLST", "QUIT"])
+                    self.assertEqual(server.received[1:3], [b"PBSZ 0\r\n", b"PROT P\r\n"])
+                    self.assertEqual(server.reused, [True] * 3)
+                    self.assertIsNone(server.error)
+                    self.assertEqual(out.count("226 Done\nOK."), 3)
+                    self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+                    self.assertEqual(server.uploaded, PAYLOAD)
+
+    def test_slow_server_gets_the_whole_upload(self):
+        # The tickets it sent are still unread when the client is done, so just closing would reset the connection.
+        def stor(server, arg):
+            server.reply("150 ok")
+            with server.open_data() as data:
+                time.sleep(0.5)
+                with data.makefile("rb") as rf:
+                    server.uploaded = rf.read()
+            return "226 Done"
+
+        self.write_local("up.bin")
+        with self.server({"STOR": stor}) as server:
+            out = self.run_tls(server, "put up.bin")
+        self.assertIn(f"OK. {len(PAYLOAD)} bytes is sent.", out)
+        self.assertIsNone(server.error)
+        self.assertEqual(server.uploaded, PAYLOAD)
+
+    def test_refused_port_falls_back_to_encrypted_passive_mode(self):
+        with self.server({"PORT": "500 no"}) as server:
+            out = self.run_tls(server, "passive off", "get blob.bin")
+        self.assertIn(self.SWITCHED, out)
+        self.assertEqual(server.verbs(), [*self.LOGIN, "PORT", "PASV", "RETR", "QUIT"])
+        self.assertEqual(server.reused, [True])
+        self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+
+    # Before login
+
+    def test_server_without_tls_gets_no_login(self):
+        for replies in {"AUTH": "502 Not implemented"}, {"AUTH": "530 Log in first"}, {}:
+            with self.subTest(replies=replies), ScriptedServer(replies) as server:
+                out = self.run_tls(server, "pwd")
+                self.assertEqual(server.received, [b"AUTH TLS\r\n"])
+                self.assert_no_login(server, out)
+                self.assertIn("does not offer TLS", out)
+
+    def test_server_that_does_not_encrypt_data_gets_no_login(self):
+        for replies, verbs in (({"PROT": "536 no"}, ["AUTH", "PBSZ", "PROT"]), ({"PBSZ": "502 no"}, ["AUTH", "PBSZ"])):
+            with self.subTest(replies=replies), self.server(replies) as server:
+                out = self.run_tls(server, "pwd")
+                self.assertEqual(server.verbs(), verbs)
+                self.assert_no_login(server, out)
+
+    def test_untrusted_certificate_gets_no_login(self):
+        with self.server() as server:
+            out = self.run_tls(server, "pwd", cert=self.other_cert()[0])
+        self.assertEqual(server.verbs(), ["AUTH"])
+        self.assert_no_login(server, out)
+        self.assertIn("certificate is not trusted", out)
+
+    def test_certificate_for_another_name_gets_no_login(self):
+        for names, host, message in (("DNS:example.com", "localhost", "hostname mismatch"),
+                                     ("DNS:localhost", HOST, "IP address mismatch"),
+                                     ("DNS:127.0.0.1", HOST, "IP address mismatch"),
+                                     ("IP:127.0.0.2", HOST, "IP address mismatch"),
+                                     ("DNS:l*", "localhost", "hostname mismatch")):
+            cert = self.other_cert(names)
+            with self.subTest(names=names, host=host), self.server(cert=cert) as server:
+                out = self.run_tls(server, "pwd", cert=cert[0], host=host)
+                self.assertEqual(server.verbs(), ["AUTH"])
+                self.assert_no_login(server, out)
+                self.assertIn(message, out)
+
+    def test_certificate_for_an_address_or_a_name(self):
+        for names, host in ("IP:127.0.0.1", HOST), ("DNS:localhost", "localhost"), ("DNS:localhost", "localhost."):
+            cert = self.other_cert(names)
+            with self.subTest(names=names, host=host), self.server(cert=cert) as server:
+                self.run_tls(server, "pwd", cert=cert[0], host=host)
+                self.assertEqual(server.verbs(), [*self.LOGIN, "PWD", "QUIT"])
+
+    def test_bytes_injected_after_234_are_not_used(self):
+        with self.server(after_234=b"200 injected\r\n200 injected\r\n331 injected\r\n230 injected\r\n") as server:
+            out = self.run_tls(server, "pwd")
+        self.assertEqual(server.verbs(), ["AUTH"])
+        self.assertNotIn("injected", out)
+        self.assert_no_login(server, out)
+
+    def test_silent_handshake_times_out(self):
+        def auth(server, arg):
+            server.reply("234 go ahead")
+            time.sleep(12)
+            raise OSError("no handshake")
+
+        with self.server({"AUTH": auth}) as server:
+            start = time.monotonic()
+            out = self.run_tls(server, "pwd")
+            seconds = time.monotonic() - start
+        self.assert_no_login(server, out)
+        self.assertIn("handshake: timed out", out)
+        self.assertGreaterEqual(seconds, 9.9)
+        self.assertLess(seconds, 11.9)
+
+    # Data connections
+
+    def test_truncated_download_is_an_error(self):
+        for sent in PAYLOAD[:1000], b"":
+            def retr(server, arg):
+                server.reply("150 ok")
+                data = server.open_data()
+                data.sendall(sent)
+                data.close()  # without close_notify
+                return "226 Done"
+
+            with self.subTest(sent=len(sent)), self.server({"RETR": retr}) as server:
+                out = self.run_tls(server, "get blob.bin", "pwd")
+                self.assertIn("Error: data connection failed", out)
+                self.assertNotIn("OK.", out)
+                self.assertIn("PWD\n200 ok", out)
+                self.assertEqual(server.verbs()[-4:], ["PASV", "RETR", "PWD", "QUIT"])
+
+    def test_data_connection_to_another_server_is_refused(self):
+        other = self.other_cert()
+        for mode, setup in ("on", "PASV"), ("off", "PORT"):
+            def retr(server, arg):
+                server.reply("150 ok")
+                try:
+                    server.open_data()
+                except OSError:
+                    return "425 TLS failed"
+                return "226 Done"
+
+            with self.subTest(setup=setup), self.server({"RETR": retr}, data_cert=other) as server:
+                out = self.run_tls(server, f"passive {mode}", "get blob.bin", "pwd")
+                self.assertIn("no secure data connection: the server's certificate is not trusted", out)
+                self.assertNotIn(self.SWITCHED, out)
+                self.assertIn("PWD\n200 ok", out)
+                self.assertEqual(server.verbs(), [*self.LOGIN, setup, "RETR", "PWD", "QUIT"])
+                self.assertFalse(os.path.exists(os.path.join(self.local, "blob.bin")))
+
+    def test_plain_data_connection_is_refused(self):
+        def answer(server, arg):
+            server.reply("150 ok")
+            with ScriptedServer.open_data(server) as data:
+                server.uploaded = data.recv(65536)  # the client's hello; no part of the upload may follow
+                data.sendall(b"not encrypted")
+                try:
+                    while more := data.recv(65536):
+                        server.uploaded += more
+                except OSError:
+                    pass  # the client closed it without reading everything
+            return "226 Done"
+
+        self.write_local("up.bin")
+        with self.server({"RETR": answer, "STOR": answer}) as server:
+            out = self.run_tls(server, "get blob.bin", "put up.bin")
+        self.assertEqual(out.count("no secure data connection"), 2)
+        self.assertNotIn("OK.", out)
+        self.assertNotIn(PAYLOAD[:16], server.uploaded)
+        self.assertFalse(os.path.exists(os.path.join(self.local, "blob.bin")))
+
+    def test_reset_download_is_an_error(self):
+        def retr(server, arg):
+            server.reply("150 ok")
+            data = server.open_data()
+            data.sendall(PAYLOAD[:1000])
+            time.sleep(0.3)
+            reset(data)
+            return "226 Done"
+
+        with self.server({"RETR": retr}) as server:
+            out = self.run_tls(server, "get blob.bin")
+        self.assertIn("Error: data connection failed", out)
+        self.assertNotIn("OK.", out)
+
+    # Ctrl-C
+
+    def start_tls(self, server):
+        return self.start_cli("-C", self.cert, "-u", f"{USER}:{PASSWORD}", HOST, str(server.port))
+
+    def test_interrupt_ends_every_wait(self):
+        def no_handshake(server, arg):
+            server.reply("234 go ahead")
+            time.sleep(3)
+            raise OSError("no handshake")
+
+        def no_data(server, arg):
+            server.reply("150 ok")
+            server.data = server.open_data()
+            self.addCleanup(server.data.close)
+            server.data.sendall(b"part")
+
+        for verb, reply, commands, last in (("AUTH", no_handshake, [], "AUTH"),       # handshake
+                                            ("SIZE", lambda s, a: None, ["size x"], "QUIT"),  # reply
+                                            ("RETR", no_data, ["get x"], "QUIT")):    # data
+            with self.subTest(verb=verb), self.server({verb: reply}) as server:
+                self.interrupt_after(server, verb, self.start_tls(server), *commands)
+            self.assertEqual(server.verbs()[-1], last)
+
+    def test_interrupt_ends_a_blocked_upload(self):
+        def stor(server, arg):
+            server.reply("150 ok")
+            server.data = server.open_data()  # never read
+            self.addCleanup(server.data.close)
+
+        self.write_local("big.bin", bytes(30_000_000))
+        with self.server({"STOR": stor}) as server:
+            self.interrupt_after(server, "STOR", self.start_tls(server), "put big.bin")
+        self.assertEqual(server.verbs()[-1], "QUIT")
 
 
 if __name__ == "__main__":

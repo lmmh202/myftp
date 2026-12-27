@@ -9,7 +9,7 @@ C와 POSIX 소켓 API로 작성한 FTP 서버와 클라이언트입니다. 기�
 - 클라이언트마다 프로세스를 `fork`하는 동시 접속 서버
 - Active(`PORT`, `EPRT`), Passive(`PASV`, `EPSV`) 데이터 채널
 - IPv4와 IPv6 접속
-- TLS 암호화 접속(`AUTH TLS`, 서버, 선택 빌드)
+- TLS 암호화 접속(`AUTH TLS`, 서버와 클라이언트, 선택 빌드)
 - `REST` / `APPE` 기반 다운로드·업로드 이어받기
 - `SIZE`, `MDTM`, `FEAT`, `NOOP`, `SYST`
 - ASCII/Binary 전송, 디렉터리 조작, IP 접근 제어, 세션 로그
@@ -39,15 +39,18 @@ ftp> passive off      # Active 방식으로 전환, 연결에 실패하면 자�
 ftp> size "my file.txt"  # 공백이 있는 이름은 따옴표로 묶거나 my\ file.txt로 입력
 ```
 
-서버에서 TLS를 쓰려면 OpenSSL과 함께 빌드하고 인증서를 지정합니다. macOS에서는 Homebrew의 `openssl@3`을, Ubuntu와 Debian에서는 `libssl-dev`를 먼저 설치해야 합니다.
+TLS를 쓰려면 OpenSSL과 함께 빌드하고 서버에 인증서를 지정합니다. macOS에서는 Homebrew의 `openssl@3`을, Ubuntu와 Debian에서는 `libssl-dev`를 먼저 설치해야 합니다.
 
 ```sh
 make TLS=1
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=localhost \
   -addext subjectAltName=DNS:localhost -keyout /tmp/ftp.key -out /tmp/ftp.crt
 MYFTP_TLS_CERT=/tmp/ftp.crt MYFTP_TLS_KEY=/tmp/ftp.key ./srv 2121
+./cli -C /tmp/ftp.crt -u demo:demo123 localhost 2121
 curl --ssl-reqd --cacert /tmp/ftp.crt -u demo:demo123 ftp://localhost:2121/
 ```
+
+클라이언트의 `-t`는 TLS를 요구합니다. 서버가 TLS를 지원하지 않거나 인증서를 믿을 수 없거나 인증서의 이름이 입력한 주소와 다르면, 이름과 비밀번호를 보내기 전에 끝나고 평문으로 되돌아가지 않습니다. `-C <파일>`은 자체 서명 인증서처럼 추가로 믿을 인증서를 지정하며 `-t`를 포함합니다. 시스템의 인증서 목록 대신 다른 목록을 쓰려면 `SSL_CERT_FILE`로 지정합니다. `-t` 없이 접속하면 암호화되지 않는다는 안내가 나옵니다.
 
 Docker로 실행한 뒤 표준 클라이언트로 접속할 수 있습니다.
 
@@ -109,6 +112,7 @@ sequenceDiagram
 - `make TLS=1` 빌드에 인증서를 지정하면 `AUTH TLS`로 제어 연결을, `PROT P`로 데이터 연결을 암호화합니다 (RFC 4217, TLS 1.2 이상). `AUTH SSL`에는 연결을 끊지 않고 `504`를 응답하고, `FEAT`는 로그인 전에도 받습니다.
 - `AUTH`와 함께 평문으로 끼워 보낸 명령은 실행하지 않고 연결을 끊습니다. TLS 핸드셰이크는 전체 10초로 제한하고, 레코드를 일부만 보내며 시간을 끌어도 유휴·로그인 제한 시간이 그대로 적용됩니다.
 - TLS 업로드가 종료 알림(`close_notify`) 없이 끊기면 `550`을 응답하고, 서버도 다운로드와 목록을 끝까지 보냈을 때만 종료 알림을 보내 잘린 파일이 온전한 것처럼 보이지 않습니다.
+- 자체 클라이언트는 데이터 연결마다 인증서를 확인하거나 제어 연결의 TLS 세션을 이어 써서, 세션 재사용을 요구하는 `vsftpd` 같은 서버에도 접속합니다. 종료 알림 없이 끝난 다운로드는 오류로 처리합니다.
 - ALPN 목록에 `ftp`가 없는 TLS 클라이언트는 거부해, 같은 도메인의 웹 서비스로 가려던 브라우저가 FTP 서버로 유도되는 공격(ALPACA)을 막습니다.
 - 인증서와 키는 부모 프로세스만 읽고, 파일이 바뀌면 재시작 없이 새 세션부터 적용합니다. 새 파일을 읽지 못하거나 둘이 맞지 않으면 기존 인증서를 계속 씁니다.
 - `SIGTERM`이나 `SIGINT`를 받으면 진행 중인 세션을 끊고 세션별 폴더를 모두 지운 뒤 바로 종료합니다.
@@ -188,7 +192,7 @@ make test TLS=1    # TLS 테스트까지 실행 (openssl 명령 필요)
 인터넷에 공개할 때는 `MYFTP_SANDBOX`를 켜고 컨테이너 안에서 실행하며, 평문 접속을 허용하는 동안에는 데모 전용 계정만 사용해야 합니다.
 
 - TLS는 `make TLS=1` 빌드에서 지원하며, 공개 데모는 호환성을 위해 평문 접속도 허용합니다. 평문으로 접속하면 비밀번호와 파일 내용이 네트워크에 그대로 드러납니다. `MYFTP_TLS_REQUIRED=1`은 이런 로그인을 거부하지만, 클라이언트가 응답을 확인하지 않고 먼저 보낸 비밀번호까지 막지는 못합니다.
-- 자체 클라이언트(`cli`, npm)는 아직 TLS로 접속하지 못합니다.
+- 자체 클라이언트(`cli`)는 `-t`를 주지 않으면 평문으로 접속합니다. 인증서가 폐기되었는지(CRL, OCSP)는 확인하지 않습니다.
 - TLS 업로드를 `close_notify` 없이 끝내는 클라이언트는 파일을 모두 보냈어도 `550`을 받습니다.
 - OpenSSL의 보안 수정은 이미지를 다시 빌드해야 적용됩니다.
 - 비밀번호 해시(PBKDF2)는 메모리를 많이 쓰는 방식이 아니어서, `passwd`가 유출되면 짧은 비밀번호는 GPU로 추측할 수 있습니다.
