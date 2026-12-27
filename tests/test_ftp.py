@@ -1,6 +1,7 @@
 """End-to-end tests: run the real server and talk to it over TCP."""
 import fcntl
 import ftplib
+import glob
 import hashlib
 import io
 import os
@@ -99,7 +100,7 @@ class FtpTestCase(unittest.TestCase):
         self.port = free_port()
         # Every test client comes from 127.0.0.1, so lift the per-IP limit by default.
         env = dict(os.environ, MYFTP_ROOT=self.data, MYFTP_MAX_CLIENTS="64",
-                   MYFTP_MAX_PER_IP="64")
+                   MYFTP_MAX_PER_IP="64", MYFTP_BUSY_PER_IP="64")
         env.update({k: v.format(tmp=self.tmp) for k, v in self.extra_env.items()})
         self.proc = subprocess.Popen(
             [SRV, str(self.port)], cwd=self.conf, env=env,
@@ -1067,16 +1068,16 @@ class LimitTests(FtpTestCase):
         self.extra_env = env
         self.assertTrue(self.start_server())
 
-    def greeting(self):
-        sock = socket.create_connection((HOST, self.port), 5)
+    def greeting(self, host=HOST):
+        sock = socket.create_connection((host, self.port), 5)
         self.addCleanup(sock.close)
         return sock, sock.makefile("rb").readline().decode()
 
-    def open_session(self):
+    def open_session(self, host=HOST):
         # A slot is freed only after the server reaps the session, which
         # includes the readiness probe of start_server, so retry briefly.
         for _ in range(100):
-            sock, line = self.greeting()
+            sock, line = self.greeting(host)
             if line.startswith("220"):
                 return sock
             sock.close()
@@ -1087,14 +1088,98 @@ class LimitTests(FtpTestCase):
         self.restart(MYFTP_MAX_PER_IP="2")
         first = self.open_session()
         self.open_session()
-        self.assertTrue(self.greeting()[1].startswith("421"))
+        self.assertEqual(self.greeting()[1], "421 Too many connections from your network, try again later.\r\n")
         first.close()
         self.open_session()
 
     def test_total_limit(self):
         self.restart(MYFTP_MAX_CLIENTS="1")
         self.open_session()
-        self.assertTrue(self.greeting()[1].startswith("421"))
+        self.assertEqual(self.greeting()[1], "421 The server is full, try again later.\r\n")
+
+    def test_per_ip_limit_tightens_when_half_full(self):
+        self.restart(MYFTP_MAX_CLIENTS="4", MYFTP_MAX_PER_IP="3", MYFTP_BUSY_PER_IP="1")
+        first = self.open_session()
+        self.open_session()
+        self.assertIn("421 Too many connections from your network", self.greeting()[1])
+        if HAS_IPV6:
+            other = self.open_session(HOST6)
+            self.assertIn("421 Too many connections from your network", self.greeting(HOST6)[1])
+            other.close()
+        first.close()
+        self.open_session()
+
+    def test_slots_are_shared_between_networks(self):
+        out = os.path.join(self.tmp, "slot_check")
+        sources = [s for s in glob.glob("src/server/*.c", root_dir=ROOT) if s != "src/server/main.c"]
+        subprocess.run([*os.environ.get("CC", "cc").split(), "-std=gnu11", "-Wall", "-Werror",
+                        "-Isrc/common", "-Isrc/server", "-o", out, "tests/slot_check.c", *sources,
+                        *glob.glob("src/common/*.c", root_dir=ROOT)], cwd=ROOT, check=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MYFTP_")}
+        done = subprocess.run([out], env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+    def test_login_deadline_holds_for_a_busy_client(self):
+        self.restart(MYFTP_LOGIN_TIMEOUT="1")
+        sock, _ = self.greeting()
+        start = time.monotonic()
+
+        def flood():
+            try:
+                while True:
+                    sock.sendall(b"USER x\r\n" * 20)
+            except OSError:
+                pass  # the server closed the connection
+
+        sender = threading.Thread(target=flood)
+        sender.start()
+        replies = 0
+        try:
+            while chunk := sock.recv(65536):
+                replies += chunk.count(b"331 ")
+        except ConnectionError:
+            pass  # closed with input of ours unread
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertGreater(replies, 20)
+        sender.join()
+
+    def test_login_deadline_holds_for_a_client_that_never_reads(self):
+        self.restart(MYFTP_LOGIN_TIMEOUT="1")
+        sock, _ = self.greeting()
+        sock.settimeout(0.5)
+        with self.assertRaises(TimeoutError):  # until the server is stuck in a write
+            while True:
+                sock.sendall(b"USER x\r\n" * 1000)
+        start = time.monotonic()
+        while child_pids(self.proc.pid) and time.monotonic() - start < 15:
+            time.sleep(0.05)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_login_deadline_for_a_silent_client(self):
+        self.restart(MYFTP_LOGIN_TIMEOUT="1")
+        sock, _ = self.greeting()
+        start = time.monotonic()
+        self.assertEqual(sock.makefile("rb").read(), b"421 Login timeout, closing control connection.\r\n")
+        self.assertAlmostEqual(time.monotonic() - start, 1, delta=0.9)
+
+    def test_login_deadline_ends_with_the_login(self):
+        self.restart(MYFTP_LOGIN_TIMEOUT="1")
+        ftp = self.login()
+        time.sleep(1.5)
+        self.assertEqual(ftp.sendcmd("NOOP")[:3], "200")
+
+    def test_slow_password_check_does_not_use_up_the_login_time(self):
+        self.write_passwd(passwd_entry(USER, PASSWORD, 2_000_000))
+        self.restart(MYFTP_LOGIN_TIMEOUT="1")
+        ftp = ftplib.FTP(timeout=60)
+        ftp.connect(HOST, self.port)
+        self.addCleanup(ftp.close)
+        start = time.monotonic()
+        with self.assertRaises(ftplib.Error) as ctx:
+            ftp.login(USER, "wrong")
+        self.assertTrue(str(ctx.exception).startswith("430"), ctx.exception)
+        self.assertGreater(time.monotonic() - start, 1.2)
+        self.assertEqual(ftp.login(USER, PASSWORD)[:3], "230")
 
     def test_idle_control_connection_is_closed(self):
         self.restart(MYFTP_IDLE_TIMEOUT="1")

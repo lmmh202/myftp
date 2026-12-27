@@ -118,17 +118,26 @@ static void reapSessions(void) {
 }
 
 /**
- * Find a free session slot for a client, or return -1 if the server or that
- * IP already has the maximum number of sessions.
+ * Find a free session slot for a client, or return -1 and set why to the reply.
+ * An IPv4 address or an IPv6 /64 counts as one network. A network may hold
+ * MYFTP_MAX_PER_IP sessions, but gets no more than MYFTP_BUSY_PER_IP once half
+ * of all slots are taken. A /48 is easy to get and holds 65536 /64s, so one
+ * may hold at most half of the slots.
  */
-static int reserveSlot(const struct sockaddr_storage *peer) {
+static int reserveSlot(const struct sockaddr_storage *peer, const char **why) {
     int maxClients = envPositive("MYFTP_MAX_CLIENTS", DEFAULT_MAX_CLIENTS);
-    int maxPerIp = envPositive("MYFTP_MAX_PER_IP", DEFAULT_MAX_PER_IP);
+    int maxPerNet = envPositive("MYFTP_MAX_PER_IP", DEFAULT_MAX_PER_IP);
+    int busyPerNet = envPositive("MYFTP_BUSY_PER_IP", DEFAULT_BUSY_PER_IP);
+    int isV6 = peer->ss_family == AF_INET6;
     int total = 0;
-    int sameIp = 0;
+    int sameNet = 0;
+    int sameSite = 0;
     int freeSlot = -1;
     int i;
 
+    if (maxClients > MAX_CLIENTS_CAP) {
+        maxClients = MAX_CLIENTS_CAP;
+    }
     for (i = 0; i < MAX_CLIENTS_CAP; i++) {
         if (sChildren[i].pid == 0) {
             if (freeSlot < 0) {
@@ -137,11 +146,19 @@ static int reserveSlot(const struct sockaddr_storage *peer) {
             continue;
         }
         total++;
-        if (sameHost(&sChildren[i].peer, peer)) {
-            sameIp++;
-        }
+        sameNet += samePrefix(&sChildren[i].peer, peer, isV6 ? 64 : 32);
+        sameSite += isV6 && samePrefix(&sChildren[i].peer, peer, 48);
     }
-    if (total >= maxClients || sameIp >= maxPerIp) {
+
+    if (total >= maxClients) {
+        *why = "421 The server is full, try again later.\r\n";
+        return -1;
+    }
+    if (total * 2 >= maxClients && busyPerNet < maxPerNet) {
+        maxPerNet = busyPerNet;
+    }
+    if (sameNet >= maxPerNet || (sameSite > 0 && sameSite >= maxClients / 2)) {
+        *why = "421 Too many connections from your network, try again later.\r\n";
         return -1;
     }
     return freeSlot;
@@ -271,6 +288,7 @@ static void acceptClient(int listenfd) {
     sigset_t all;
     sigset_t prev;
     pid_t pid = -1;
+    const char *why;
     int slot;
     int connfd = accept(listenfd, (struct sockaddr *)&peer, &peerLen);
 
@@ -279,9 +297,9 @@ static void acceptClient(int listenfd) {
     }
     setNonblock(connfd, 0);          // BSD and macOS pass on the listener's O_NONBLOCK
 
-    slot = reserveSlot(&peer);
+    slot = reserveSlot(&peer, &why);
     if (slot < 0) {
-        writeStrFd(connfd, "421 Too many connections, try again later.\r\n");
+        writeStrFd(connfd, why);
         close(connfd);
         return;
     }

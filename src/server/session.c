@@ -2,6 +2,8 @@
 
 #include "session.h"
 
+#include <limits.h>
+
 char gLogPath[PATH_LEN + 300];       // absolute path to logfile beside srv binary
 
 struct session gSession = {
@@ -200,21 +202,49 @@ int dispatchFtpCmd(int connfd, char *cmd, char *arg) {
     return rc;
 }
 
+/** Milliseconds on a clock that never jumps. */
+static long long monotonicMs(void) {
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/** Milliseconds left to log in; negative once it is too late, and never after login. */
+static long long loginTimeLeft(void) {
+    return gSession.loggedIn ? LLONG_MAX : gSession.loginDeadline - monotonicMs();
+}
+
+/** Limit how long one write to the client may block; 0 means no limit. */
+static void setSendTimeout(int fd, int seconds) {
+    struct timeval tv = { .tv_sec = seconds };
+
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
 /**
- * Read the next command bytes, waiting at most MYFTP_IDLE_TIMEOUT seconds.
+ * Read the next command bytes, waiting at most MYFTP_IDLE_TIMEOUT seconds and,
+ * before login, not beyond the login deadline, however often the client sends.
  * On timeout, reply 421 and return 0 as if the client had disconnected.
  */
 static int readCommand(int connfd, char *buf, size_t len) {
     struct pollfd pfd;
     int timeoutMs = envPositive("MYFTP_IDLE_TIMEOUT", DEFAULT_IDLE_TIMEOUT_S) * 1000;
-    int n;
+    const char *why = "Idle timeout, closing control connection.";
+    long long left = loginTimeLeft();
+    int n = 0;
 
+    if (left < timeoutMs) {
+        timeoutMs = left > 0 ? (int)left : 0;
+        why = "Login timeout, closing control connection.";
+    }
     pfd.fd = connfd;
     pfd.events = POLLIN;
-    while ((n = poll(&pfd, 1, timeoutMs)) < 0 && errno == EINTR) {
+    // Past the deadline there is no poll, which would find the input of a busy client.
+    while (timeoutMs > 0 && (n = poll(&pfd, 1, timeoutMs)) < 0 && errno == EINTR) {
     }
     if (n == 0) {
-        sendReply(connfd, 421, "Idle timeout, closing control connection.");
+        sendReply(connfd, 421, why);
         return 0;
     }
     return (int)read(connfd, buf, len);
@@ -230,6 +260,8 @@ static void rejectLine(int connfd, int code, const char *msg) {
 static int runLine(int connfd, char *line, size_t len, int *authDone) {
     char *cmd;
     char *arg;
+    long long start;
+    int checksPassword;
     int rc;
 
     if (len > 0 && line[len - 1] == '\r') {
@@ -248,8 +280,18 @@ static int runLine(int connfd, char *line, size_t len, int *authDone) {
     if (*authDone) {
         return dispatchFtpCmd(connfd, cmd, arg) == 1;
     }
+    // Checking a password may take seconds that are not the client's fault. Only that
+    // is added to the deadline, and AUTH_MAX_FAILS limits how often it can happen.
+    checksPassword = strcmp(cmd, "PASS") == 0 && gSession.clientUser[0] != '\0';
+    start = monotonicMs();
     rc = handleAuthCmd(connfd, cmd, arg);
+    if (checksPassword) {
+        gSession.loginDeadline += monotonicMs() - start;
+    }
     *authDone = rc == 1;
+    if (*authDone) {
+        setSendTimeout(connfd, 0);
+    }
     return rc < 0;
 }
 
@@ -266,6 +308,7 @@ void processClientSession(int connfd, const struct sockaddr_storage *peer) {
     char ip[INET6_ADDRSTRLEN];
     int authDone;                    // 1 after 230 logged in
     int quitSession;                 // 1 to exit read loop after QUIT
+    int loginTimeout;
 
     gSession.connfd = connfd;
     gSession.dataConnfd = -1;
@@ -274,6 +317,9 @@ void processClientSession(int connfd, const struct sockaddr_storage *peer) {
     gSession.restOffset = 0;
     gSession.transferType = 'I';
     gSession.loggedIn = 0;
+    loginTimeout = envPositive("MYFTP_LOGIN_TIMEOUT", DEFAULT_LOGIN_TIMEOUT_S);
+    gSession.loginDeadline = monotonicMs() + loginTimeout * 1000LL;
+    setSendTimeout(connfd, loginTimeout);  // a client that never reads must not outstay it
     gSession.authFailCount = 0;
     gSession.waitingRnto = 0;
     memset(gSession.clientUser, 0, sizeof(gSession.clientUser));
@@ -307,7 +353,8 @@ void processClientSession(int connfd, const struct sockaddr_storage *peer) {
            (nRead = readCommand(connfd, buf + bufLen, sizeof(buf) - bufLen)) > 0) {
         bufLen += (size_t)nRead;
         start = 0;
-        while (!quitSession && (lf = memchr(buf + start, '\n', bufLen - start)) != NULL) {
+        while (!quitSession && loginTimeLeft() > 0 &&
+               (lf = memchr(buf + start, '\n', bufLen - start)) != NULL) {
             if (discarding) {
                 rejectLine(connfd, 500, "Command line too long.");
                 discarding = 0;

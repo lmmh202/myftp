@@ -46,9 +46,11 @@
 #define SWEEP_INTERVAL_MS 30000
 #define STORE_QUOTA (-2)
 #define DEFAULT_MAX_CLIENTS 20
-#define DEFAULT_MAX_PER_IP 3
+#define DEFAULT_MAX_PER_IP 6
+#define DEFAULT_BUSY_PER_IP 3
 #define MAX_CLIENTS_CAP 256
 #define DEFAULT_IDLE_TIMEOUT_S 300
+#define DEFAULT_LOGIN_TIMEOUT_S 60
 #define DEFAULT_DATA_TIMEOUT_S 60
 #define AUTH_FAIL_DELAY_S 1
 #define AUTH_MAX_FAILS 3
@@ -68,6 +70,7 @@ struct session {
     off_t restOffset;                // pending REST offset for next transfer
     char transferType;               // 'I' binary, 'A' ascii
     int loggedIn;
+    long long loginDeadline;         // monotonicMs() at which a login is too late
     int authFailCount;
     char clientUser[USER_NAME_LEN];
     struct sockaddr_storage peer;    // client address of the control connection
