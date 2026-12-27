@@ -91,8 +91,6 @@ struct pwHash {
 
 // main.c
 int envPositive(const char *name, int def);
-void sigchldHandler(int signo);
-void sigintHandler(int signo);
 
 // session.c
 void splitCmd(char *line, char **cmd, char **arg);
@@ -178,8 +176,11 @@ int renameResolved(const char *from, const char *to);
 
 // sandbox.c
 int initSandboxes(void);
+int clearSandboxes(void);
+int newSandboxPath(char *out, size_t outSz);
+int createSandbox(const char *path, volatile char *keep);
 int enterSandbox(void);
-void leaveSandbox(int keep);
+void endSandbox(const char *path, int keep);
 void sweepSandboxes(void);
 off_t sandboxBytesLeft(int *entries);
 int sandboxCanCreate(void);
