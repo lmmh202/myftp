@@ -136,47 +136,15 @@ int execRetr(int connfd, char *fileName) {
             for (i = 0; i < n; i++) {
                 unsigned char c = (unsigned char)readBuf[i];
 
-                if (c == '\n') {
-                    if (prevCr) {
-                        if (xferWriteByte(gSession.dataConnfd, '\n', &total) < 0) {
-                            close(fd);
-                            closeDataConn();
-                            return sendReply(connfd, 550,
-                                             "Failed transmission.");
-                        }
-                        prevCr = 0;
-                    } else {
-                        if (xferWriteByte(gSession.dataConnfd, '\r', &total) < 0 ||
-                            xferWriteByte(gSession.dataConnfd, '\n', &total) < 0) {
-                            close(fd);
-                            closeDataConn();
-                            return sendReply(connfd, 550,
-                                             "Failed transmission.");
-                        }
-                    }
-                } else if (c == '\r') {
-                    if (xferWriteByte(gSession.dataConnfd, '\r', &total) < 0) {
-                        close(fd);
-                        closeDataConn();
-                        return sendReply(connfd, 550, "Failed transmission.");
-                    }
-                    prevCr = 1;
-                } else {
-                    if (prevCr) {
-                        if (xferWriteByte(gSession.dataConnfd, '\r', &total) < 0) {
-                            close(fd);
-                            closeDataConn();
-                            return sendReply(connfd, 550,
-                                             "Failed transmission.");
-                        }
-                        prevCr = 0;
-                    }
-                    if (xferWriteByte(gSession.dataConnfd, c, &total) < 0) {
-                        close(fd);
-                        closeDataConn();
-                        return sendReply(connfd, 550, "Failed transmission.");
-                    }
+                // A bare LF becomes CRLF; every CR is sent as it is.
+                if ((c == '\n' && !prevCr &&
+                     xferWriteByte(gSession.dataConnfd, '\r', &total) < 0) ||
+                    xferWriteByte(gSession.dataConnfd, c, &total) < 0) {
+                    close(fd);
+                    closeDataConn();
+                    return sendReply(connfd, 550, "Failed transmission.");
                 }
+                prevCr = c == '\r';
             }
         }
     }
@@ -185,14 +153,6 @@ int execRetr(int connfd, char *fileName) {
         close(fd);
         closeDataConn();
         return sendReply(connfd, 550, "Failed transmission.");
-    }
-
-    if (gSession.transferType == 'A' && prevCr) {
-        if (xferWriteByte(gSession.dataConnfd, '\r', &total) < 0) {
-            close(fd);
-            closeDataConn();
-            return sendReply(connfd, 550, "Failed transmission.");
-        }
     }
 
     close(fd);

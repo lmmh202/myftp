@@ -79,10 +79,12 @@ case $target in
     tar -C "$root" -cf - Makefile src |
       docker run --rm -i --platform "$platform" -v "$out:/out" alpine:3.22.8 sh -ec '
         apk add --no-cache build-base openssl-dev openssl-libs-static >/dev/null
+        # MUSL-LICENSE.txt is the COPYRIGHT file of this musl release; replace it when the version changes.
+        apk info -e "musl-dev=~1.2.5" >/dev/null || { echo "MUSL-LICENSE.txt is for musl 1.2.5" >&2; exit 1; }
         mkdir /build && cd /build && tar -xf -
         make cli TLS=1 CFLAGS="-O2 -std=gnu11" LDFLAGS="-static" >/dev/null
         strip cli && install -m 0755 cli /out/myftp
-        apk info -e -v openssl-libs-static'
+        apk info -e -v openssl-libs-static musl-dev'
     ;;
   *)
     echo "unknown target: $target" >&2
