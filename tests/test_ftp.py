@@ -318,6 +318,24 @@ class RestartTests(FtpTestCase):
         with self.assertRaises(ftplib.error_perm):
             ftp.sendcmd("REST 5")
 
+    def test_ascii_download_converts_only_bare_newlines(self):
+        # The last case has a CR and its LF in different reads of the server.
+        cases = [b"a\nb\n", b"a\r\nb\r\n", b"a\rb", b"end\r", b"\r", b"\r\r\n", b"\r\rx", b"\n\r", b""]
+        cases += [b"x" * n + end for n in range(4092, 4099) for end in (b"\r\nz", b"\rz", b"\nz", b"\r")]
+        cases += [b"x" * n + end for n in range(8188, 8195) for end in (b"\r\nz", b"\rz", b"\nz", b"\r")]
+        ftp = self.login()
+        for data in cases:
+            with open(self.path("text"), "wb") as f:
+                f.write(data)
+            ftp.sendcmd("TYPE A")
+            got = io.BytesIO()
+            with ftp.transfercmd("RETR text") as sock:
+                while chunk := sock.recv(65536):
+                    got.write(chunk)
+            self.assertEqual(ftp.voidresp()[:3], "226")
+            with self.subTest(length=len(data), end=data[-4:]):
+                self.assertEqual(got.getvalue(), re.sub(rb"(?<!\r)\n", b"\r\n", data))
+
 
 class PathConfinementTests(FtpTestCase):
     """The client must not reach anything outside MYFTP_ROOT (self.data)."""
