@@ -14,13 +14,35 @@ services:
     environment:
       MYFTP_PASV_ADDR: ${MYFTP_PASV_ADDR:?public IPv4 announced in PASV replies}
       MYFTP_WEB_URL: https://ftp.hyeong.space
+      # Refuse to start unless the kernel can confine each session with Landlock. Check the
+      # host first, or the container restarts in a loop: "uname -r" must be 5.19 or later and
+      # "cat /sys/kernel/security/lsm" must include landlock.
+      MYFTP_CONFINE: require
+      # Clients may use AUTH TLS, but plain FTP still works: the published curl commands and
+      # older npm clients depend on it.
+      MYFTP_TLS_CERT: /certs/ftp.crt
+      MYFTP_TLS_KEY: /certs/ftp.key
     ports:
       - "2121:2121"
-      - "30000-30009:30000-30009"
+      - "30000-30019:30000-30019"
+    networks:
+      - ftp
     read_only: true
     volumes:
       - sessions:/sessions
       - logs:/var/log/myftp
+      # Must exist on the host first, or the container does not start: the directory
+      # /opt/myftp-certs (0750, root:10001) with ftp.crt (0444) and ftp.key (0400), both owned
+      # by 10001:10001. lmmh202/infra copies them from Caddy. To renew them, rename new files
+      # into place, the key first; the server notices without a restart. Mount the directory,
+      # not the files, because a file mount would keep showing the old ones. Keep it outside
+      # /opt/stacks/myftp, which every deploy replaces.
+      - type: bind
+        source: /opt/myftp-certs
+        target: /certs
+        read_only: true
+        bind:
+          create_host_path: false
     cap_drop:
       - ALL
     security_opt:
@@ -61,5 +83,10 @@ volumes:
       o: size=512m,uid=10001,gid=10001,mode=0700
 
 networks:
+  # With IPv6 inside the network, the server sees the real address of IPv6 clients. Without it,
+  # Docker's proxy would bring them all in over IPv4 from one address, sharing one limit.
+  # No subnet is set, which needs Docker 27 or later.
+  ftp:
+    enable_ipv6: true
   proxy:
     external: true

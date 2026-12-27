@@ -4,14 +4,14 @@
 
 /** Run the ls command by sending NLST with optional flags and path. */
 int handleLs(int argc, char **argv) {
-    char buf[BUF_SIZE];              // built "NLST ...\n" line
+    char line[FTP_LINE_CAP];
     int argIdx;
-    char *optArg;                     // "-a" / "-l" / "-al" for NLST or NULL
+    const char *verb;                // "NLST" with its flags, if any
     char *pathArg;                   // optional path or NULL
     int hasA;
     int hasL;
 
-    optArg = NULL;
+    verb = "NLST";
     pathArg = NULL;
     argIdx = 1;
     hasA = 0;
@@ -33,11 +33,11 @@ int handleLs(int argc, char **argv) {
     }
 
     if (hasA && hasL) {
-        optArg = "-al";
+        verb = "NLST -al";
     } else if (hasA) {
-        optArg = "-a";
+        verb = "NLST -a";
     } else if (hasL) {
-        optArg = "-l";
+        verb = "NLST -l";
     }
 
     if (argIdx < argc) {
@@ -50,24 +50,15 @@ int handleLs(int argc, char **argv) {
         return 1;
     }
 
-    memset(buf, 0, sizeof(buf));
-    strcat(buf, "NLST");
-    if (optArg != NULL) {
-        strcat(buf, " ");
-        strcat(buf, optArg);
+    if (formatFtpLine(line, sizeof(line), verb, pathArg) < 0) {
+        return 1;
     }
-    if (pathArg != NULL) {
-        strcat(buf, " ");
-        strcat(buf, pathArg);
-    }
-    strcat(buf, "\n");
-
-    return runDataFtpCmd(buf, -1, -1, NULL, 0);
+    return runDataFtpCmd(line, -1, -1, NULL, 0);
 }
 
 /** Run the dir command by sending LIST. */
 int handleDir(int argc, char **argv) {
-    char buf[BUF_SIZE];
+    char line[FTP_LINE_CAP];
     char *pathArg;
 
     pathArg = NULL;
@@ -85,15 +76,10 @@ int handleDir(int argc, char **argv) {
         pathArg = argv[1];
     }
 
-    memset(buf, 0, sizeof(buf));
-    strcat(buf, "LIST");
-    if (pathArg != NULL) {
-        strcat(buf, " ");
-        strcat(buf, pathArg);
+    if (formatFtpLine(line, sizeof(line), "LIST", pathArg) < 0) {
+        return 1;
     }
-    strcat(buf, "\n");
-
-    return runDataFtpCmd(buf, -1, -1, NULL, 0);
+    return runDataFtpCmd(line, -1, -1, NULL, 0);
 }
 
 /** Print the remote working directory using PWD. */
@@ -107,7 +93,7 @@ int handlePwd(int argc, char **argv) {
         return 1;
     }
 
-    if (sendFtpLine("PWD\n") < 0) {
+    if (sendFtpLine("PWD\r\n") < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
     }
@@ -116,7 +102,8 @@ int handlePwd(int argc, char **argv) {
 
 /** Change the remote working directory using CWD or CDUP. */
 int handleCd(int argc, char **argv) {
-    char buf[BUF_SIZE];
+    char line[FTP_LINE_CAP];
+    int isParent;
 
     if (argc < 2) {
         writeError("Error: argument is required\n");
@@ -133,25 +120,21 @@ int handleCd(int argc, char **argv) {
         return 1;
     }
 
-    memset(buf, 0, sizeof(buf));
-    if (strcmp(argv[1], "..") == 0) {
-        strcat(buf, "CDUP\n");
-    } else {
-        strcat(buf, "CWD ");
-        strcat(buf, argv[1]);
-        strcat(buf, "\n");
+    isParent = strcmp(argv[1], "..") == 0;
+    if (formatFtpLine(line, sizeof(line), isParent ? "CDUP" : "CWD",
+                      isParent ? NULL : argv[1]) < 0) {
+        return 1;
     }
-
-    if (sendFtpLine(buf) < 0) {
+    if (sendFtpLine(line) < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
     }
     return 0;
 }
 
-/** Send a remote MKD, DELE or RMD command for each path argument. */
+/** Send a remote MKD, DELE or RMD command for each path argument, or none if any is unusable. */
 int handleMultiArgCmd(int argc, char **argv, const char *cmd) {
-    char buf[BUF_SIZE];
+    char line[FTP_LINE_CAP];
     int i;
 
     if (argc < 2) {
@@ -165,11 +148,12 @@ int handleMultiArgCmd(int argc, char **argv, const char *cmd) {
     }
 
     for (i = 1; i < argc; i++) {
-        memset(buf, 0, sizeof(buf));
-        strcat(buf, cmd);
-        strcat(buf, argv[i]);
-        strcat(buf, "\n");
-        if (sendFtpLine(buf) < 0) {
+        if (formatFtpLine(line, sizeof(line), cmd, argv[i]) < 0) {
+            return 1;
+        }
+    }
+    for (i = 1; i < argc; i++) {
+        if (formatFtpLine(line, sizeof(line), cmd, argv[i]) < 0 || sendFtpLine(line) < 0) {
             writeError("Error: socket I/O failed\n");
             return 1;
         }
@@ -180,22 +164,23 @@ int handleMultiArgCmd(int argc, char **argv, const char *cmd) {
 
 /** Create remote directories with MKD. */
 int handleMkdir(int argc, char **argv) {
-    return handleMultiArgCmd(argc, argv, "MKD ");
+    return handleMultiArgCmd(argc, argv, "MKD");
 }
 
 /** Delete remote files with DELE. */
 int handleDelete(int argc, char **argv) {
-    return handleMultiArgCmd(argc, argv, "DELE ");
+    return handleMultiArgCmd(argc, argv, "DELE");
 }
 
 /** Remove remote directories with RMD. */
 int handleRmdir(int argc, char **argv) {
-    return handleMultiArgCmd(argc, argv, "RMD ");
+    return handleMultiArgCmd(argc, argv, "RMD");
 }
 
 /** Rename a remote path with RNFR followed by RNTO. */
 int handleRename(int argc, char **argv) {
-    char buf[BUF_SIZE];
+    char fromLine[FTP_LINE_CAP];
+    char toLine[FTP_LINE_CAP];
     int code;
 
     if (argc < 3) {
@@ -208,11 +193,11 @@ int handleRename(int argc, char **argv) {
         return 1;
     }
 
-    memset(buf, 0, sizeof(buf));
-    strcat(buf, "RNFR ");
-    strcat(buf, argv[1]);
-    strcat(buf, "\n");
-    code = sendFtpLine(buf);
+    if (formatFtpLine(fromLine, sizeof(fromLine), "RNFR", argv[1]) < 0 ||
+        formatFtpLine(toLine, sizeof(toLine), "RNTO", argv[2]) < 0) {
+        return 1;
+    }
+    code = sendFtpLine(fromLine);
     if (code < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
@@ -221,11 +206,7 @@ int handleRename(int argc, char **argv) {
         return 1;
     }
 
-    memset(buf, 0, sizeof(buf));
-    strcat(buf, "RNTO ");
-    strcat(buf, argv[2]);
-    strcat(buf, "\n");
-    if (sendFtpLine(buf) < 0) {
+    if (sendFtpLine(toLine) < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
     }
@@ -259,7 +240,7 @@ int handleBin(int argc, char **argv) {
         }
         return 1;
     }
-    return handleTypeCmd("TYPE I\n", 'I');
+    return handleTypeCmd("TYPE I\r\n", 'I');
 }
 
 /** Switch to ASCII transfers with TYPE A. */
@@ -272,7 +253,7 @@ int handleAscii(int argc, char **argv) {
         }
         return 1;
     }
-    return handleTypeCmd("TYPE A\n", 'A');
+    return handleTypeCmd("TYPE A\r\n", 'A');
 }
 
 /** Switch the transfer type by name, binary or ascii. */
@@ -287,9 +268,9 @@ int handleType(int argc, char **argv) {
     }
 
     if (strcmp(argv[1], "binary") == 0) {
-        return handleTypeCmd("TYPE I\n", 'I');
+        return handleTypeCmd("TYPE I\r\n", 'I');
     } else if (strcmp(argv[1], "ascii") == 0) {
-        return handleTypeCmd("TYPE A\n", 'A');
+        return handleTypeCmd("TYPE A\r\n", 'A');
     }
 
     writeError("Error: invalid argument\n");
@@ -298,17 +279,19 @@ int handleType(int argc, char **argv) {
 
 /** Send a one-file query such as SIZE or MDTM and print the 213 reply. */
 static int handleFileQuery(int argc, char **argv, const char *verb) {
-    char buf[BUF_SIZE];
+    char line[FTP_LINE_CAP];
 
     if (argc != 2) {
         writeError("Error: exactly one file name is required\n");
         return 1;
     }
-    snprintf(buf, sizeof(buf), "%s %s\n", verb, argv[1]);
-    return (sendFtpLine(buf) == 213) ? 0 : 1;
+    if (formatFtpLine(line, sizeof(line), verb, argv[1]) < 0) {
+        return 1;
+    }
+    return (sendFtpLine(line) == 213) ? 0 : 1;
 }
 
-/** passive [on|off]: choose PASV or PORT; no argument toggles. */
+/** passive [on|off]: choose the data channel mode; no argument toggles. */
 int handlePassive(int argc, char **argv) {
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "on") != 0 &&
                      strcmp(argv[1], "off") != 0)) {
@@ -331,23 +314,55 @@ int handleQuit(int argc, char **argv) {
         return 1;
     }
 
-    if (sendFtpLine("QUIT\n") < 0) {
+    if (sendFtpLine("QUIT\r\n") < 0) {
         writeError("Error: socket I/O failed\n");
         return 1;
     }
     return 0;
 }
 
-/** Split a line into argv-style tokens. */
+/**
+ * Split a line into words in place. Double quotes group words, with \" and \\
+ * as escapes inside them; outside quotes a backslash escapes only a space, a
+ * tab, a double quote or a backslash and is otherwise literal. Returns the
+ * word count, TOKEN_UNCLOSED or TOKEN_TOO_MANY.
+ */
 int tokenizeLine(char *line, char *argvOut[], int maxargv) {
-    int argc;
-    char *tok;
+    char *in = line;
+    char *out = line;                // never ahead of in
+    int argc = 0;
+    int quoted;
 
-    argc = 0;
-    tok = strtok(line, " \t\r\n");
-    while (tok != NULL && argc < maxargv - 1) {
-        argvOut[argc++] = tok;
-        tok = strtok(NULL, " \t\r\n");
+    while (1) {
+        while (*in == ' ' || *in == '\t') {
+            in++;
+        }
+        if (*in == '\0') {
+            break;
+        }
+        if (argc == maxargv - 1) {
+            return TOKEN_TOO_MANY;
+        }
+        argvOut[argc++] = out;
+        quoted = 0;
+        for (; *in != '\0' && (quoted || (*in != ' ' && *in != '\t')); in++) {
+            if (*in == '"') {
+                quoted = !quoted;
+                continue;
+            }
+            if (*in == '\\' && in[1] != '\0' &&
+                strchr(quoted ? "\"\\" : " \t\"\\", in[1]) != NULL) {
+                in++;
+            }
+            *out++ = *in;
+        }
+        if (quoted) {
+            return TOKEN_UNCLOSED;
+        }
+        if (*in != '\0') {
+            in++;                    // step over the separator before out overwrites it
+        }
+        *out++ = '\0';
     }
     argvOut[argc] = NULL;
     return argc;
@@ -405,7 +420,8 @@ int dispatchUserCmd(int uargc, char **uargv) {
                  "reget, reput <file>     resume transfer   delete <file>       remove files\n"
                  "rename <from> <to>      rename            size, modtime <f>   file info\n"
                  "bin, ascii, type        transfer mode     passive [on|off]    data channel\n"
-                 "quit                    disconnect\n");
+                 "quit                    disconnect\n"
+                 "Names with spaces: \"my file.txt\" or my\\ file.txt; inside quotes write \\\" and \\\\.\n");
         return 0;
     } else if (strcmp(cmd, "quit") == 0) {
         if (handleQuit(uargc, uargv) != 0) {

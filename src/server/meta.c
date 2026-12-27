@@ -15,7 +15,7 @@ int execSize(int connfd, const char *name) {
         return sendReply(connfd, 550, "SIZE requires binary mode.");
     }
     if (resolvePath(name, PATH_FOLLOW, real, sizeof(real)) < 0 ||
-        stat(real, &st) < 0 || !S_ISREG(st.st_mode)) {
+        statResolved(real, &st) < 0 || !S_ISREG(st.st_mode)) {
         return send550NotFound(connfd, name);
     }
     snprintf(msg, sizeof(msg), "%lld", (long long)st.st_size);
@@ -32,7 +32,7 @@ int execMdtm(int connfd, const char *name) {
         return sendReply(connfd, 501, "File name is required.");
     }
     if (resolvePath(name, PATH_FOLLOW, real, sizeof(real)) < 0 ||
-        stat(real, &st) < 0 || !S_ISREG(st.st_mode)) {
+        statResolved(real, &st) < 0 || !S_ISREG(st.st_mode)) {
         return send550NotFound(connfd, name);
     }
     strftime(stamp, sizeof(stamp), "%Y%m%d%H%M%S", gmtime(&st.st_mtime));
@@ -41,11 +41,12 @@ int execMdtm(int connfd, const char *name) {
 
 /** FEAT: advertise extensions with a multi-line 211 reply. */
 int execFeat(int connfd) {
-    static const char feat[] =
-        "211-Features:\r\n EPSV\r\n PASV\r\n MDTM\r\n REST STREAM\r\n"
-        " SIZE\r\n211 End\r\n";
+    char feat[256];
 
-    return writeFull(connfd, feat, sizeof(feat) - 1);
+    snprintf(feat, sizeof(feat),
+             "211-Features:\r\n%s EPRT\r\n EPSV\r\n PASV\r\n MDTM\r\n REST STREAM\r\n"
+             " SIZE\r\n211 End\r\n", tlsReady() ? " AUTH TLS\r\n PBSZ\r\n PROT\r\n" : "");
+    return netWriteFull(connfd, feat, strlen(feat));
 }
 
 /** Set the transfer type from a TYPE command. */

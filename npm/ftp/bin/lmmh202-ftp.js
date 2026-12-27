@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs the prebuilt C client (src/client) for this platform, installed as an optional dependency.
-// Without arguments it logs in to the public demo; any arguments go to the client as is:
-//   lmmh202-ftp [-u user[:password]] <host> [port]
+// Without arguments it logs in to the public demo over TLS; any arguments go to the client as is:
+//   lmmh202-ftp [-t] [-C cafile] [-u user[:password]] <host> [port]
 "use strict";
 
 const { spawnSync } = require("node:child_process");
@@ -13,7 +13,7 @@ const PACKAGES = {
   "linux-arm64": "@lmmh202/ftp-linux-arm64",
   "linux-x64": "@lmmh202/ftp-linux-x64",
 };
-const DEMO = ["-u", "demo:demo123", "ftp.hyeong.space", "2121"];
+const DEMO = ["-t", "-u", "demo:demo123", "ftp.hyeong.space", "2121"];
 
 function fail(message) {
   console.error(`lmmh202-ftp: ${message}`);

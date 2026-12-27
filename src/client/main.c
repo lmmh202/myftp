@@ -8,46 +8,69 @@ void onSigint(int signo) {
     gSigint = 1;
 }
 
+/** Close the control connection. */
+static void closeControlConn(void) {
+    netClose(gSockfd, 1);
+    gSockfd = -1;
+}
+
 /** Send QUIT on the control socket, best effort, before exit. */
 void cleanupSendQuit(void) {
     char lineBuf[BUF_SIZE];
 
     if (gSockfd >= 0) {
+        gSigint = 0;                 // wait for the reply, but let another Ctrl-C end that too
         writeStr("QUIT\n");
-        writeFull(gSockfd, "QUIT\n", 5);
+        netWriteFull(gSockfd, "QUIT\r\n", 6);
         if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) >= 0) {
             printReplyLine(lineBuf);
         }
-        shutdown(gSockfd, SHUT_RDWR);
-        close(gSockfd);
-        gSockfd = -1;
+        closeControlConn();
     }
 }
 
-/** Resolve host (a name or an IPv4 address) and connect to it. Returns the socket or -1. */
+/**
+ * Resolve host (a name or an address of either family) and connect to the first
+ * of its addresses that answers. Returns the socket, or -1 after reporting why
+ * each address failed.
+ */
 static int connectTo(const char *host, const char *port) {
+    char msg[BUF_SIZE];
+    char ip[INET6_ADDRSTRLEN];
+    struct sockaddr_storage addr;
     struct addrinfo hints;
     struct addrinfo *res;
     struct addrinfo *ai;
+    size_t used;
     int fd = -1;
+    int rc;
+
+    snprintf(msg, sizeof(msg), "Cannot connect to %.255s port %.31s:\n", host, port);
+    used = strlen(msg);
 
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;       // the data channel code is IPv4-only
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, port, &hints, &res) != 0) {
+    if ((rc = getaddrinfo(host, port, &hints, &res)) != 0) {
+        snprintf(msg + used, sizeof(msg) - used, "  %s\n", gai_strerror(rc));
+        writeError(msg);
         return -1;
     }
-    for (ai = res; ai != NULL; ai = ai->ai_next) {
-        if ((fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol)) < 0) {
-            continue;
+    for (ai = res; ai != NULL && fd < 0; ai = ai->ai_next) {
+        memset(&addr, 0, sizeof(addr));
+        memcpy(&addr, ai->ai_addr, ai->ai_addrlen);
+        fd = connectAddr(&addr, NULL, ai->ai_next != NULL ? CONNECT_TIMEOUT_MS
+                                                          : LAST_CONNECT_TIMEOUT_MS);
+        if (fd < 0 && used < sizeof(msg)) {
+            rc = errno;
+            addrToStr(&addr, ip, sizeof(ip));
+            used += (size_t)snprintf(msg + used, sizeof(msg) - used, "  %s: %s\n", ip, strerror(rc));
         }
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
-            break;
-        }
-        close(fd);
-        fd = -1;
     }
     freeaddrinfo(res);
+    if (fd < 0) {
+        writeError(msg);
+    }
     return fd;
 }
 
@@ -79,7 +102,7 @@ static int waitForInput(void) {
             return gSigint ? 0 : 1;
         }
         idle += interval;
-        if (writeFull(gSockfd, "NOOP\n", 5) < 0 ||
+        if (netWriteFull(gSockfd, "NOOP\r\n", 6) < 0 ||
             readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0 || getReplyCode(lineBuf) != 200) {
             writeError("\nConnection closed by the server.\n");
             return -1;
@@ -92,18 +115,27 @@ int main(int argc, char **argv) {
     struct sigaction sa;
     char lineBuf[BUF_SIZE];
     char connMsg[BUF_SIZE];
-    char inputBuf[BUF_SIZE - 64];    // room for verbs when building commands
-    char workBuf[BUF_SIZE];
-    char *tokv[MAX_TOKENS];          // tokenizeLine output pointers
+    static char *input;              // command line, grown by getline and kept until exit
+    static size_t inputCap;
+    char *tokv[MAX_TOKENS];          // tokenizeLine output, pointing into input
     char *user = NULL;               // from -u user[:password]
     char *pass = NULL;
+    const char *caFile = NULL;       // from -C
+    int useTls = 0;
     const char *port;
     int uargc;
     int rc;
     int code;
     int opt;
 
-    while ((opt = getopt(argc, argv, "u:")) != -1) {
+    while ((opt = getopt(argc, argv, "tC:u:")) != -1) {
+        if (opt == 't' || opt == 'C') {
+            useTls = 1;
+            if (opt == 'C') {
+                caFile = optarg;
+            }
+            continue;
+        }
         if (opt != 'u') {
             argc = 0;                // force the usage message
             break;
@@ -114,7 +146,7 @@ int main(int argc, char **argv) {
         }
     }
     if (argc - optind < 1 || argc - optind > 2) {
-        writeError("Usage: cli [-u user[:password]] <host> [port]\n");
+        writeError("Usage: cli [-t] [-C cafile] [-u user[:password]] <host> [port]\n");
         return 1;
     }
     port = (argc - optind == 2) ? argv[optind + 1] : "21";
@@ -123,6 +155,15 @@ int main(int argc, char **argv) {
     setvbuf(stdin, NULL, _IONBF, 0);
     signal(SIGPIPE, SIG_IGN);
 
+    if (useTls && prepareTls(caFile) < 0) {
+        return 1;
+    }
+    if ((gSockfd = connectTo(argv[optind], port)) < 0) {
+        return 1;
+    }
+
+    // Only now: before there is a session to end, Ctrl-C can simply kill the client,
+    // which also works while getaddrinfo waits for a name server.
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = onSigint;
     sigemptyset(&sa.sa_mask);
@@ -130,33 +171,32 @@ int main(int argc, char **argv) {
         writeError("sigaction() error\n");
         return 1;
     }
-
-    if ((gSockfd = connectTo(argv[optind], port)) < 0) {
-        snprintf(connMsg, sizeof(connMsg), "Cannot connect to %s port %s.\n", argv[optind], port);
-        writeError(connMsg);
-        return 1;
-    }
+    netSetInterrupt(&gSigint);
 
     snprintf(connMsg, sizeof(connMsg), "Connected to %s.\n", argv[optind]);
     writeStr(connMsg);
 
     if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
-        close(gSockfd);
-        gSockfd = -1;
+        closeControlConn();
         return 1;
     }
     printReplyLine(lineBuf);
     code = getReplyCode(lineBuf);
     if (code != 220) {
-        close(gSockfd);
-        gSockfd = -1;
+        closeControlConn();
         return 1;
     }
 
+    if (!useTls) {
+        writeError("Not encrypted: passwords and files are sent in clear. Use -t for TLS.\n");
+    } else if (secureControlConn(argv[optind]) < 0) {
+        closeControlConn();
+        return 1;
+    } else {
+        writeStr("Encrypted with TLS, and the server's certificate is valid.\n");
+    }
     if (ftpLogin(user, pass) < 0) {
-        shutdown(gSockfd, SHUT_RDWR);
-        close(gSockfd);
-        gSockfd = -1;
+        closeControlConn();
         return 1;
     }
     writeStr("Type \"help\" for commands.\n");
@@ -179,34 +219,37 @@ int main(int argc, char **argv) {
         if (rc < 0) {
             break;
         }
-        if (fgets(inputBuf, (int)sizeof(inputBuf), stdin) == NULL) {
+        rc = readInput(&input, &inputCap);
+        if (rc < 0) {
             if (gSigint) {
                 cleanupSendQuit();
                 return 0;
             }
             break;
         }
+        if (rc == 0) {
+            continue;
+        }
 
-        memset(workBuf, 0, sizeof(workBuf));
-        strncpy(workBuf, inputBuf, sizeof(workBuf) - 1);
-        uargc = tokenizeLine(workBuf, tokv, MAX_TOKENS);
-        if (uargc == 0) {
+        uargc = tokenizeLine(input, tokv, MAX_TOKENS);
+        if (uargc == TOKEN_UNCLOSED) {
+            writeError("Error: unclosed quote\n");
+        } else if (uargc == TOKEN_TOO_MANY) {
+            writeError("Error: too many words\n");
+        }
+        if (uargc <= 0) {
             continue;
         }
 
         rc = dispatchUserCmd(uargc, tokv);
         if (rc == 2) {
-            shutdown(gSockfd, SHUT_RDWR);
-            close(gSockfd);
-            gSockfd = -1;
+            closeControlConn();
             return 0;
         }
     }
 
     if (gSockfd >= 0) {
-        shutdown(gSockfd, SHUT_RDWR);
-        close(gSockfd);
-        gSockfd = -1;
+        closeControlConn();
     }
     return 0;
 }

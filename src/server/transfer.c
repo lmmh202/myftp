@@ -22,11 +22,26 @@ int execRest(int connfd, const char *arg) {
     return sendReply(connfd, 350, msg);
 }
 
-/** Write one byte to the data connection and count it. */
+// ASCII bytes not sent yet: one write per byte would also mean one TLS record per byte.
+static struct {
+    unsigned char buf[BUF_SIZE];
+    size_t len;
+} sAscii;
+
+/** Send the collected ASCII bytes. */
+static int asciiFlush(int datafd) {
+    size_t len = sAscii.len;
+
+    sAscii.len = 0;
+    return len == 0 ? 0 : netWriteFull(datafd, sAscii.buf, len);
+}
+
+/** Collect one byte for the data connection and count it. */
 static int xferWriteByte(int datafd, unsigned char b, size_t *total) {
-    if (writeFull(datafd, &b, 1) < 0) {
+    if (sAscii.len == sizeof(sAscii.buf) && asciiFlush(datafd) < 0) {
         return -1;
     }
+    sAscii.buf[sAscii.len++] = b;
     (*total)++;
     return 0;
 }
@@ -71,13 +86,13 @@ int execRetr(int connfd, char *fileName) {
 
     fd = -1;
     if (resolvePath(fileName, PATH_FOLLOW, real, sizeof(real)) == 0) {
-        fd = open(real, O_RDONLY);
+        fd = openResolved(real, O_RDONLY, 0);
     }
     if (fd < 0) {
         return send550NotFound(connfd, fileName);
     }
 
-    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+    if (fstat(fd, &st) < 0) {
         close(fd);
         return send550NotFound(connfd, fileName);
     }
@@ -107,10 +122,11 @@ int execRetr(int connfd, char *fileName) {
 
     total = 0;
     prevCr = 0;
+    sAscii.len = 0;
 
     while ((n = read(fd, readBuf, sizeof(readBuf))) > 0) {
         if (gSession.transferType == 'I') {
-            if (writeFull(gSession.dataConnfd, readBuf, (size_t)n) < 0) {
+            if (netWriteFull(gSession.dataConnfd, readBuf, (size_t)n) < 0) {
                 close(fd);
                 closeDataConn();
                 return sendReply(connfd, 550, "Failed transmission.");
@@ -165,6 +181,12 @@ int execRetr(int connfd, char *fileName) {
         }
     }
 
+    if (n < 0) {                     // the file could not be read to its end
+        close(fd);
+        closeDataConn();
+        return sendReply(connfd, 550, "Failed transmission.");
+    }
+
     if (gSession.transferType == 'A' && prevCr) {
         if (xferWriteByte(gSession.dataConnfd, '\r', &total) < 0) {
             close(fd);
@@ -174,7 +196,13 @@ int execRetr(int connfd, char *fileName) {
     }
 
     close(fd);
-    closeDataConn();
+    if (asciiFlush(gSession.dataConnfd) < 0) {
+        closeDataConn();
+        return sendReply(connfd, 550, "Failed transmission.");
+    }
+    if (finishDataConn() < 0) {
+        return sendReply(connfd, 550, "Failed transmission.");
+    }
 
     return sendReplyLogged(connfd, 226, "Complete transmission.", total);
 }
@@ -189,7 +217,6 @@ int execStor(int connfd, char *fileName, int append) {
     mode_t fmode;
     int i;
     int pendingCr;
-    int flags;
     int rc;
     int entries;
     off_t left;
@@ -210,39 +237,33 @@ int execStor(int connfd, char *fileName, int append) {
         fmode = S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IROTH;
     }
 
-    // O_NOFOLLOW: writing through a link could reach a file outside the root.
-    flags = O_RDWR | O_CREAT | O_NOFOLLOW;
-    if (!append && gSession.restOffset == 0) {
-        flags |= O_TRUNC;
-    }
     fd = -1;
     if (resolvePath(fileName, PATH_ENTRY, real, sizeof(real)) == 0) {
-        if (lstat(real, &st) < 0 && !sandboxCanCreate()) {
+        if (statResolved(real, &st) < 0 && !sandboxCanCreate()) {
             return sendReply(connfd, 552, "Exceeded storage allocation.");
         }
-        fd = open(real, flags, fmode);
+        fd = openResolved(real, O_RDWR | O_CREAT, fmode);
     }
     if (fd < 0) {
         return send550NotFound(connfd, fileName);
     }
 
-    if (append || gSession.restOffset > 0) {
-        if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+    if (fstat(fd, &st) < 0) {
+        close(fd);
+        return send550NotFound(connfd, fileName);
+    }
+    if (append) {
+        lseek(fd, 0, SEEK_END);
+    } else if (gSession.restOffset > st.st_size) {
+        close(fd);
+        return sendReply(connfd, 550, "Restart offset is beyond end of file.");
+    } else {
+        // Drop the old content, or the stale bytes after the restart marker.
+        if (ftruncate(fd, gSession.restOffset) < 0) {
             close(fd);
-            return send550NotFound(connfd, fileName);
+            return sendReply(connfd, 550, "Failed transmission.");
         }
-        if (append) {
-            lseek(fd, 0, SEEK_END);
-        } else if (gSession.restOffset > st.st_size) {
-            close(fd);
-            return sendReply(connfd, 550, "Restart offset is beyond end of file.");
-        } else {
-            if (ftruncate(fd, gSession.restOffset) < 0) { // drop stale bytes after the marker
-                close(fd);
-                return sendReply(connfd, 550, "Failed transmission.");
-            }
-            lseek(fd, gSession.restOffset, SEEK_SET);
-        }
+        lseek(fd, gSession.restOffset, SEEK_SET);
     }
 
     if (gSession.transferType == 'A') {
@@ -270,7 +291,7 @@ int execStor(int connfd, char *fileName, int append) {
     pendingCr = 0;
     rc = 0;
 
-    while (rc == 0 && (n = read(gSession.dataConnfd, readBuf, sizeof(readBuf))) > 0) {
+    while (rc == 0 && (n = netRead(gSession.dataConnfd, readBuf, sizeof(readBuf))) > 0) {
         if (gSession.transferType == 'I') {
             rc = storeWrite(fd, readBuf, (size_t)n, &total, &left);
             continue;
@@ -306,10 +327,17 @@ int execStor(int connfd, char *fileName, int append) {
 
     if (rc == STORE_QUOTA) {
         // Drain the rest so the client finishes sending and reads the reply.
-        while (read(gSession.dataConnfd, readBuf, sizeof(readBuf)) > 0) {
+        while ((n = netRead(gSession.dataConnfd, readBuf, sizeof(readBuf))) > 0) {
         }
     }
-    closeDataConn();
+    // Everything the client sent has arrived, so answer its end of the stream even if the
+    // file was refused, or it would see a TLS error instead of the reply. Whether that
+    // answer gets through no longer matters for an upload.
+    if (n == 0) {
+        finishDataConn();
+    } else {
+        closeDataConn();
+    }
 
     if (rc == STORE_QUOTA) {
         return sendReply(connfd, 552, "Exceeded storage allocation.");
