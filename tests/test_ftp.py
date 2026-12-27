@@ -45,13 +45,13 @@ class FtpTestCase(unittest.TestCase):
         with open(self.path("blob.bin"), "wb") as f:
             f.write(PAYLOAD)
 
-        for _ in range(5):
-            if self.start_server():
-                return
-        self.fail("server did not start")
+        self.assertTrue(self.start_server(), "server did not start")
 
     def start_server(self):
         # free_port() can race with other sockets, so retry if bind() fails.
+        return any(self.try_start_server() for _ in range(5))
+
+    def try_start_server(self):
         self.port = free_port()
         # Every test client comes from 127.0.0.1, so lift the per-IP limit by default.
         env = dict(os.environ, MYFTP_ROOT=self.data, MYFTP_MAX_CLIENTS="64",
