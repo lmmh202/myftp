@@ -4,6 +4,7 @@ import hashlib
 import io
 import os
 import re
+import resource
 import shutil
 import socket
 import subprocess
@@ -320,6 +321,145 @@ class PathConfinementTests(FtpTestCase):
         ftp.delete("sub/b.txt")
         ftp.rmd("/sub/inner")
         self.assertEqual(os.listdir(self.path("sub")), [])
+
+
+class ChangingTreeTests(FtpTestCase):
+    """Paths must stay inside the root even if the tree changes after they are resolved."""
+
+    def setUp(self):
+        super().setUp()
+        self.outside = os.path.join(self.tmp, "outside")
+        os.mkdir(self.outside)
+        for d in (self.outside, self.path("sub")):
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "x"), "w") as f:
+                f.write(os.path.basename(d))
+        os.symlink(self.outside, self.path("outdir"))
+
+    def reply(self, ftp, cmd):
+        try:
+            return ftp.sendcmd(cmd)
+        except ftplib.Error as e:
+            return str(e)
+
+    def test_rename_does_not_follow_a_directory_swapped_for_a_link(self):
+        first, second = self.login(), self.login()
+        first.sendcmd("RNFR sub/x")
+        second.rename("sub", "moved")
+        second.rename("outdir", "sub")
+        self.assertTrue(self.reply(first, "RNTO stolen").startswith("550"))
+        self.assertFalse(os.path.lexists(self.path("stolen")))
+        self.assertTrue(os.path.exists(os.path.join(self.outside, "x")))
+        self.assertEqual(self.read("moved/x"), b"sub")
+        # The session still works.
+        first.rename("moved/x", "y")
+        self.assertEqual(self.read("y"), b"sub")
+
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
+    def test_every_path_helper_refuses_a_swapped_link(self):
+        # No client can time a swap inside one command, so call the helpers directly.
+        probe = os.path.join(self.tmp, "probe")
+        subprocess.run(
+            ["cc", "-std=gnu11", "-Isrc/common", "-Isrc/server", "-o", probe,
+             "tests/path_probe.c", "src/server/path.c"], cwd=ROOT, check=True)
+        out = subprocess.run([probe], cwd=self.data, capture_output=True, text=True, timeout=15)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(os.listdir(self.outside), ["x"])
+        with open(os.path.join(self.outside, "x")) as f:
+            self.assertEqual(f.read(), "outside")
+
+    def test_links_inside_the_root_still_work(self):
+        os.symlink("sub", self.path("alias"))
+        os.symlink(self.path("sub/x"), self.path("absolute"))
+        ftp = self.login()
+        self.assertEqual(self.fetch(ftp, "alias/x"), b"sub")
+        self.assertEqual(self.fetch(ftp, "absolute"), b"sub")
+        self.assertEqual(ftp.size("absolute"), 3)
+        ftp.storbinary("STOR alias/new", io.BytesIO(b"new"))
+        self.assertEqual(self.read("sub/new"), b"new")
+        ftp.cwd("alias")
+        self.assertEqual(ftp.pwd(), "/sub")
+        ftp.delete("new")
+        self.assertFalse(os.path.exists(self.path("sub/new")))
+
+    def test_shorter_upload_replaces_the_whole_file(self):
+        self.login().storbinary("STOR blob.bin", io.BytesIO(b"short"))
+        self.assertEqual(self.read("blob.bin"), b"short")
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_directory_without_read_permission_can_be_passed_through(self):
+        os.chmod(self.path("sub"), 0o311)
+        self.addCleanup(os.chmod, self.path("sub"), 0o755)
+        ftp = self.login()
+        self.assertEqual(self.fetch(ftp, "sub/x"), b"sub")
+        ftp.cwd("sub")
+        self.assertEqual(ftp.size("x"), 3)
+
+    def test_fifo_is_refused_without_blocking(self):
+        os.mkfifo(self.path("pipe"))
+        ftp = self.login()
+        ftp.sendcmd("TYPE I")
+        for cmd in ("RETR pipe", "STOR pipe", "APPE pipe", "SIZE pipe", "MDTM pipe"):
+            if cmd[:4] in ("RETR", "STOR", "APPE"):
+                with socket.create_connection(ftp.makepasv(), 5):
+                    self.assertTrue(self.reply(ftp, cmd).startswith("550"), cmd)
+            else:
+                self.assertTrue(self.reply(ftp, cmd).startswith("550"), cmd)
+        self.assertEqual(self.fetch(ftp, "sub/x"), b"sub")
+
+
+class DescriptorLeakTests(FtpTestCase):
+    def setUp(self):
+        # The server inherits this limit, so a leaked descriptor per command runs out quickly.
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, limits[1]))
+        try:
+            super().setUp()
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+
+    def test_commands_do_not_leak_descriptors(self):
+        os.makedirs(self.path("a/b"))
+        os.symlink("/", self.path("out"))
+        os.mkfifo(self.path("pipe"))
+        ftp = self.login()
+        ftp.sendcmd("TYPE I")
+        for _ in range(70):
+            for cmd in ("CWD a/b", "CDUP", "CWD /", "CWD blob.bin", "MKD a/b/c", "MKD a/b/c",
+                        "RNFR a/b/c", "RNTO a/d", "RNFR a/d", "RNTO a/b", "RMD a/d", "RMD a/d",
+                        "DELE a/none", "SIZE blob.bin", "SIZE a/b", "MDTM blob.bin",
+                        "RNFR out/x", "SIZE out/x"):
+                try:
+                    ftp.sendcmd(cmd)
+                except ftplib.error_perm:
+                    pass
+            ftp.storbinary("STOR a/b/f", io.BytesIO(b"1"))
+            ftp.storbinary("APPE a/b/f", io.BytesIO(b"2"))
+            self.assertEqual(self.fetch(ftp, "a/b/f"), b"12")
+            for name in ("pipe", "a/b", "out/x"):
+                with self.assertRaises(ftplib.error_perm):
+                    self.fetch(ftp, name)
+                with self.assertRaises(ftplib.error_perm):
+                    ftp.storbinary(f"STOR {name}", io.BytesIO(b"x"))
+
+
+class SlashRootTests(FtpTestCase):
+    extra_env = {"MYFTP_ROOT": "/"}
+
+    def test_file_operations_with_slash_as_root(self):
+        ftp = self.login()
+        ftp.cwd("/")
+        self.assertEqual(ftp.pwd(), "/")
+        self.assertEqual(sha(self.fetch(ftp, self.path("blob.bin"))), sha(PAYLOAD))
+        ftp.cwd(self.data)
+        self.assertEqual(ftp.pwd(), os.path.realpath(self.data))
+        ftp.sendcmd("MKD d")
+        ftp.storbinary("STOR d/f", io.BytesIO(b"f"))
+        ftp.rename("d/f", self.path("g"))
+        ftp.rmd("d")
+        self.assertEqual(self.read("g"), b"f")
+        ftp.delete("g")
+        self.assertEqual(os.listdir(self.data), ["blob.bin"])
 
 
 class PortBounceTests(FtpTestCase):

@@ -70,6 +70,7 @@ struct session {
     char rnfrBuf[PATH_LEN];          // path saved between RNFR and RNTO
     int waitingRnto;                 // 1 if RNFR received, RNTO expected next
     char root[PATH_LEN];             // resolved root the client cannot leave; "" for "/"
+    int rootFd;                      // descriptor of root; valid after login
     char sandbox[PATH_LEN];          // this session's sandbox directory; "" if none
 };
 
@@ -145,6 +146,15 @@ int execRnto(int connfd, char *newName);
 int initSessionRoot(void);
 int virtualCwd(char *out, size_t outSz);
 int resolvePath(const char *arg, int mode, char *out, size_t outSz);
+int openParent(const char *path, const char **name);
+int openResolved(const char *path, int flags, mode_t mode);
+int openDirResolved(const char *path);
+int statResolved(const char *path, struct stat *st);
+int statEntry(int dirFd, const char *dirPath, const char *name, struct stat *st);
+int chdirResolved(const char *path);
+int mkdirResolved(const char *path, mode_t mode);
+int unlinkResolved(const char *path, int flags);
+int renameResolved(const char *from, const char *to);
 
 // sandbox.c
 int initSandboxes(void);

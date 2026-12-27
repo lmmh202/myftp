@@ -160,32 +160,7 @@ static int readNames(DIR *dp, int showHidden, char **names) {
     return -1;
 }
 
-/**
- * Get the attributes to list for one entry of the directory dp, whose path from
- * the session root is dir ("" for the root). A link shows its target only if that
- * is inside the root, and otherwise only itself.
- */
-static int statEntry(DIR *dp, const char *dir, const char *name, struct stat *st) {
-    char path[BUF_SIZE];
-    char real[PATH_LEN];
-    struct stat target;
-
-    if (dir[0] == '\0' && strcmp(name, "..") == 0) {
-        name = ".";                  // the root's own parent must not be shown
-    }
-    if (fstatat(dirfd(dp), name, st, AT_SYMLINK_NOFOLLOW) < 0) {
-        return -1;
-    }
-    if (S_ISLNK(st->st_mode)) {
-        snprintf(path, sizeof(path), "%s/%s", dir, name);
-        if (resolvePath(path, PATH_FOLLOW, real, sizeof(real)) == 0 && lstat(real, &target) == 0) {
-            *st = target;
-        }
-    }
-    return 0;
-}
-
-/** Send one directory entry; an entry deleted since it was read is skipped. */
+/** Send one entry of the directory at the resolved path dir; one deleted since it was read is skipped. */
 static int sendEntry(DIR *dp, const char *dir, const char *name, int longFmt) {
     char buf[LIST_LINE_SIZE];
     struct stat st;
@@ -193,7 +168,7 @@ static int sendEntry(DIR *dp, const char *dir, const char *name, int longFmt) {
     if (!longFmt) {
         return listLine(name);       // RFC 959 NLST: one bare name per line
     }
-    if (statEntry(dp, dir, name, &st) < 0) {
+    if (statEntry(dirfd(dp), dir, name, &st) < 0) {
         return errno == ENOENT ? 0 : -1;
     }
     formatLongListLine(&st, name, buf, sizeof(buf));
@@ -258,11 +233,11 @@ int execDirListXfer(int connfd, char *arg, int isList) {
     int showHidden = isList;
     int longFmt = isList;
     const char *name;
-    const char *dir;                 // listed directory as a path from the root
     char real[PATH_LEN];
     char buf[LIST_LINE_SIZE];
     struct stat st;
     DIR *dp = NULL;
+    int fd;
     int rc;
 
     if (!dataChannelReady()) {
@@ -274,9 +249,17 @@ int execDirListXfer(int connfd, char *arg, int isList) {
         name = ".";
     }
     // Opened before 150, so an unreadable directory fails without a data connection.
-    if (resolvePath(name, PATH_FOLLOW, real, sizeof(real)) < 0 || stat(real, &st) < 0 ||
-        (S_ISDIR(st.st_mode) && (dp = opendir(real)) == NULL)) {
+    if (resolvePath(name, PATH_FOLLOW, real, sizeof(real)) < 0 || statResolved(real, &st) < 0) {
         return send550NoSuchPath(connfd, name);
+    }
+    if (S_ISDIR(st.st_mode)) {
+        fd = openDirResolved(real);
+        if (fd < 0 || (dp = fdopendir(fd)) == NULL) {
+            if (fd >= 0) {
+                close(fd);
+            }
+            return send550NoSuchPath(connfd, name);
+        }
     }
 
     if (sendReply(connfd, 150, "Opening data connection for directory list.") < 0 ||
@@ -289,8 +272,7 @@ int execDirListXfer(int connfd, char *arg, int isList) {
 
     sOut.len = 0;
     if (dp != NULL) {
-        dir = real + strlen(gSession.root);
-        rc = sendDirectory(dp, strcmp(dir, "/") == 0 ? "" : dir, showHidden, longFmt);
+        rc = sendDirectory(dp, real, showHidden, longFmt);
         closedir(dp);
     } else {
         if (longFmt) {

@@ -46,7 +46,7 @@ int execCwd(int connfd, char *path) {
         return send550NotFound(connfd, "");
     }
 
-    if (resolvePath(path, PATH_FOLLOW, real, sizeof(real)) < 0 || chdir(real) < 0) {
+    if (resolvePath(path, PATH_FOLLOW, real, sizeof(real)) < 0 || chdirResolved(real) < 0) {
         return send550NotFound(connfd, path);
     }
 
@@ -57,7 +57,7 @@ int execCwd(int connfd, char *path) {
 int execCdup(int connfd) {
     char real[PATH_LEN];
 
-    if (resolvePath("..", PATH_FOLLOW, real, sizeof(real)) < 0 || chdir(real) < 0) {
+    if (resolvePath("..", PATH_FOLLOW, real, sizeof(real)) < 0 || chdirResolved(real) < 0) {
         return send550NotFound(connfd, "..");
     }
 
@@ -81,7 +81,7 @@ int execMkd(int connfd, char *dirName) {
 
     if (resolvePath(dirName, PATH_ENTRY, real, sizeof(real)) < 0 ||
         quotePath(real + strlen(gSession.root), quoted, sizeof(quoted)) < 0 ||
-        mkdir(real, 0755) < 0) {
+        mkdirResolved(real, 0755) < 0) {
         snprintf(msg, sizeof(msg), "%s: can't create directory.", dirName);
         return sendReply(connfd, 550, msg);
     }
@@ -98,7 +98,7 @@ int execDele(int connfd, char *fileName) {
         return send550NotFound(connfd, "");
     }
 
-    if (resolvePath(fileName, PATH_ENTRY, real, sizeof(real)) < 0 || unlink(real) < 0) {
+    if (resolvePath(fileName, PATH_ENTRY, real, sizeof(real)) < 0 || unlinkResolved(real, 0) < 0) {
         return send550NotFound(connfd, fileName);
     }
 
@@ -115,7 +115,8 @@ int execRmd(int connfd, char *dirName) {
         return sendReply(connfd, 550, msg);
     }
 
-    if (resolvePath(dirName, PATH_ENTRY, real, sizeof(real)) < 0 || rmdir(real) < 0) {
+    if (resolvePath(dirName, PATH_ENTRY, real, sizeof(real)) < 0 ||
+        unlinkResolved(real, AT_REMOVEDIR) < 0) {
         snprintf(msg, sizeof(msg), "%s: can't remove directory", dirName);
         return sendReply(connfd, 550, msg);
     }
@@ -133,7 +134,7 @@ int execRnfr(int connfd, char *name) {
     }
 
     if (resolvePath(name, PATH_ENTRY, gSession.rnfrBuf, sizeof(gSession.rnfrBuf)) < 0 ||
-        lstat(gSession.rnfrBuf, &st) < 0) {
+        statResolved(gSession.rnfrBuf, &st) < 0) {
         return send550NotFound(connfd, name);
     }
 
@@ -156,7 +157,7 @@ int execRnto(int connfd, char *newName) {
     }
 
     if (resolvePath(newName, PATH_ENTRY, real, sizeof(real)) < 0 ||
-        lstat(real, &st) == 0 || rename(gSession.rnfrBuf, real) < 0) {
+        statResolved(real, &st) == 0 || renameResolved(gSession.rnfrBuf, real) < 0) {
         snprintf(msg, sizeof(msg), "%s: can't be renamed.", newName);
         return sendReply(connfd, 550, msg);
     }
