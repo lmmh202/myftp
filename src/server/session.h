@@ -91,6 +91,11 @@ struct pwHash {
 // main.c
 int envPositive(const char *name, int def);
 
+// confine.c
+int initConfinement(void);
+pid_t forkSession(void);
+int confineSession(void);
+
 // session.c
 void splitCmd(char *line, char **cmd, char **arg);
 int dispatchFtpCmd(int connfd, char *cmd, char *arg);

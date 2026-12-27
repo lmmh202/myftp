@@ -231,7 +231,8 @@ static void runSession(int slot, int connfd, const struct sockaddr_in *cliaddr,
     }
 
     // A core file would land in the sandbox, with the password in it.
-    if (setrlimit(RLIMIT_CORE, &noCore) < 0 || createSandbox(sandbox, sKeep[slot]) < 0) {
+    if (setrlimit(RLIMIT_CORE, &noCore) < 0 || createSandbox(sandbox, sKeep[slot]) < 0 ||
+        confineSession() < 0) {
         writeStrFd(connfd, "421 Cannot start a session, try again later.\r\n");
         _exit(1);                    // the parent logs the status
     }
@@ -267,7 +268,7 @@ static void acceptClient(int listenfd) {
         // A signal sent to the child waits until it has dropped the parent's handlers.
         sigfillset(&all);
         sigprocmask(SIG_BLOCK, &all, &prev);
-        pid = fork();
+        pid = forkSession();
         if (pid == 0) {
             runSession(slot, connfd, &cliaddr, &prev);
         }
@@ -337,6 +338,10 @@ int main(int argc, char **argv) {
     openLog();
     if (initSandboxes() < 0) {
         writeStrFd(STDERR_FILENO, "MYFTP_SANDBOX error: cannot create it, its path is too long, or it is inside MYFTP_ROOT\n");
+        closeListeners();
+        return 1;
+    }
+    if (initConfinement() < 0) {
         closeListeners();
         return 1;
     }
