@@ -36,4 +36,4 @@ npx @lmmh202/ftp [-t] [-C cafile] [-u user[:password]] <host> [port]
 
 Trusted certificates come from the system. If none are found, or to use another list, set `SSL_CERT_FILE`.
 
-The package runs a prebuilt native binary of the C client: macOS (arm64, x64) and Linux (x64, arm64, static). It includes OpenSSL (Apache-2.0, see `OPENSSL-LICENSE.txt` in the platform package), so nothing else has to be installed. On Windows, use WSL.
+The package runs a prebuilt native binary of the C client: macOS (arm64, x64) and Linux (x64, arm64, static). It includes OpenSSL (Apache-2.0) and, on Linux, musl (MIT), so nothing else has to be installed. Their licenses are in the platform package (`OPENSSL-LICENSE.txt`, `MUSL-LICENSE.txt`). On Windows, use WSL.
