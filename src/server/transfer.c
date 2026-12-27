@@ -22,11 +22,26 @@ int execRest(int connfd, const char *arg) {
     return sendReply(connfd, 350, msg);
 }
 
-/** Write one byte to the data connection and count it. */
+// ASCII bytes not sent yet: one write per byte would also mean one TLS record per byte.
+static struct {
+    unsigned char buf[BUF_SIZE];
+    size_t len;
+} sAscii;
+
+/** Send the collected ASCII bytes. */
+static int asciiFlush(int datafd) {
+    size_t len = sAscii.len;
+
+    sAscii.len = 0;
+    return len == 0 ? 0 : netWriteFull(datafd, sAscii.buf, len);
+}
+
+/** Collect one byte for the data connection and count it. */
 static int xferWriteByte(int datafd, unsigned char b, size_t *total) {
-    if (netWriteFull(datafd, &b, 1) < 0) {
+    if (sAscii.len == sizeof(sAscii.buf) && asciiFlush(datafd) < 0) {
         return -1;
     }
+    sAscii.buf[sAscii.len++] = b;
     (*total)++;
     return 0;
 }
@@ -107,6 +122,7 @@ int execRetr(int connfd, char *fileName) {
 
     total = 0;
     prevCr = 0;
+    sAscii.len = 0;
 
     while ((n = read(fd, readBuf, sizeof(readBuf))) > 0) {
         if (gSession.transferType == 'I') {
@@ -180,6 +196,10 @@ int execRetr(int connfd, char *fileName) {
     }
 
     close(fd);
+    if (asciiFlush(gSession.dataConnfd) < 0) {
+        closeDataConn();
+        return sendReply(connfd, 550, "Failed transmission.");
+    }
     if (finishDataConn() < 0) {
         return sendReply(connfd, 550, "Failed transmission.");
     }

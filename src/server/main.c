@@ -393,6 +393,9 @@ int main(int argc, char **argv) {
     }
 
     openLog();
+    if (initTls() < 0) {
+        return 1;
+    }
     if (openListeners((unsigned short)atoi(argv[1])) < 0) {
         closeListeners();
         return 1;
@@ -420,6 +423,7 @@ int main(int argc, char **argv) {
             break;
         }
         reapSessions();              // before accepting, so freed slots are available
+        reloadTls();                 // and new sessions inherit the latest certificate
         for (i = POLL_LISTEN; i < POLL_COUNT; i++) {
             if (sPoll[i].revents != 0) {
                 acceptClient(sPoll[i].fd);

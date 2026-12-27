@@ -24,6 +24,7 @@
 #include "io.h"
 #include "net.h"
 #include "sha256.h"
+#include "tls.h"
 
 #define BUF_SIZE 4096
 #define LIST_SORT_MAX 16384          // names held in memory and sorted at once
@@ -37,6 +38,7 @@
 #define LOG_NAME "logfile"
 #define PASV_ACCEPT_TIMEOUT_MS 10000
 #define PORT_CONNECT_TIMEOUT_MS 10000
+#define TLS_HANDSHAKE_TIMEOUT_MS 10000
 #define PATH_FOLLOW 0
 #define PATH_ENTRY 1
 #define SANDBOX_DEFAULT_QUOTA (10 * 1024 * 1024)
@@ -68,6 +70,9 @@ struct session {
     int epsvOnly;                    // 1 after EPSV ALL (RFC 2428)
     off_t restOffset;                // pending REST offset for next transfer
     char transferType;               // 'I' binary, 'A' ascii
+    int pbszDone;                    // 1 after PBSZ, which PROT needs first
+    int dataTls;                     // 1 after PROT P: data connections use TLS
+    size_t unreadBytes;              // received after the command line being run
     int loggedIn;
     long long loginDeadline;         // monotonicMs() at which a login is too late
     int authFailCount;
@@ -101,7 +106,9 @@ pid_t forkSession(void);
 int confineSession(void);
 
 // session.c
+long long loginTimeLeft(void);
 void splitCmd(char *line, char **cmd, char **arg);
+char *trimArg(char *arg);
 int dispatchFtpCmd(int connfd, char *cmd, char *arg);
 void processClientSession(int connfd, const struct sockaddr_storage *peer);
 
@@ -113,6 +120,17 @@ int checkPasswdFile(void);
 int userMatch(const char *user, const char *passwd);
 int readMotdWelcome(char *out, size_t outSz);
 int handleAuthCmd(int connfd, char *cmd, char *arg1);
+
+// secure.c
+int initTls(void);
+void reloadTls(void);
+int tlsReady(void);
+int tlsMissing(int connfd);
+int dataTlsMissing(void);
+int execAuth(int connfd, const char *arg);
+int execPbsz(int connfd, const char *arg);
+int execProt(int connfd, const char *arg);
+int secureDataConn(void);
 
 // pwhash.c
 int randomBytes(unsigned char *out, size_t len);

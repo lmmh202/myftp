@@ -35,7 +35,7 @@ void splitCmd(char *line, char **cmd, char **arg) {
 }
 
 /** Drop the spaces around an argument that is not a name. Returns NULL if nothing is left. */
-static char *trimArg(char *arg) {
+char *trimArg(char *arg) {
     size_t len;
 
     if (arg == NULL) {
@@ -58,6 +58,21 @@ static int dispatchCmd(int connfd, char *cmd, char *arg) {
 
     if (strcmp(cmd, "EPSV") == 0) {
         execPasv(connfd, 1, trimArg(arg));
+        return 0;
+    }
+
+    if (strcmp(cmd, "AUTH") == 0) {
+        execAuth(connfd, trimArg(arg));
+        return 0;
+    }
+
+    if (strcmp(cmd, "PBSZ") == 0) {
+        execPbsz(connfd, trimArg(arg));
+        return 0;
+    }
+
+    if (strcmp(cmd, "PROT") == 0) {
+        execProt(connfd, trimArg(arg));
         return 0;
     }
 
@@ -189,8 +204,13 @@ int dispatchFtpCmd(int connfd, char *cmd, char *arg) {
     int keepsRest = strcmp(cmd, "REST") == 0 || strcmp(cmd, "PORT") == 0 ||
                     strcmp(cmd, "EPRT") == 0 ||
                     strcmp(cmd, "PASV") == 0 || strcmp(cmd, "EPSV") == 0;
-    int rc = dispatchCmd(connfd, cmd, arg);
+    int rc = 0;
 
+    if (isXfer && dataTlsMissing()) {
+        sendReply(connfd, 521, "TLS is required for data connections, send PROT P first.");
+    } else {
+        rc = dispatchCmd(connfd, cmd, arg);
+    }
     if (isXfer) {
         closeDataConn();             // data channels are single-use, even on 550
     }
@@ -201,7 +221,7 @@ int dispatchFtpCmd(int connfd, char *cmd, char *arg) {
 }
 
 /** Milliseconds left to log in; negative once it is too late, and never after login. */
-static long long loginTimeLeft(void) {
+long long loginTimeLeft(void) {
     return gSession.loggedIn ? LLONG_MAX : gSession.loginDeadline - monotonicMs();
 }
 
@@ -275,7 +295,8 @@ static int runLine(int connfd, char *line, size_t len, int *authDone) {
     }
     *authDone = rc == 1;
     if (*authDone) {
-        setSendTimeout(connfd, 0);
+        // TLS keeps a limit, or a client could stall the session in the middle of a record.
+        setSendTimeout(connfd, netIsTls(connfd) ? envPositive("MYFTP_IDLE_TIMEOUT", DEFAULT_IDLE_TIMEOUT_S) : 0);
     }
     return rc < 0;
 }
@@ -301,6 +322,8 @@ void processClientSession(int connfd, const struct sockaddr_storage *peer) {
     gSession.epsvOnly = 0;
     gSession.restOffset = 0;
     gSession.transferType = 'I';
+    gSession.pbszDone = 0;
+    gSession.dataTls = 0;
     gSession.loggedIn = 0;
     loginTimeout = envPositive("MYFTP_LOGIN_TIMEOUT", DEFAULT_LOGIN_TIMEOUT_S);
     gSession.loginDeadline = monotonicMs() + loginTimeout * 1000LL;
@@ -344,6 +367,7 @@ void processClientSession(int connfd, const struct sockaddr_storage *peer) {
                 rejectLine(connfd, 500, "Command line too long.");
                 discarding = 0;
             } else {
+                gSession.unreadBytes = bufLen - (size_t)(lf - buf) - 1;
                 quitSession = runLine(connfd, buf + start, (size_t)(lf - buf) - start, &authDone);
             }
             start = (size_t)(lf - buf) + 1;

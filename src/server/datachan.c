@@ -38,16 +38,13 @@ void setDataTimeout(int fd) {
 }
 
 /** Accept the passive connection, ignoring peers other than the control client. */
-int attachDataConn(void) {
+static int acceptDataConn(void) {
     struct pollfd pfd;
     struct sockaddr_storage peer;
     socklen_t peerLen;
     int fd;
     int n;
 
-    if (gSession.dataConnfd >= 0) {
-        return 0;
-    }
     if (gSession.pasvListenfd < 0) {
         return -1;
     }
@@ -79,6 +76,17 @@ int attachDataConn(void) {
     setDataTimeout(fd);
     gSession.dataConnfd = fd;
     return 0;
+}
+
+/**
+ * After 150: get the data connection ready for the transfer. PORT has connected
+ * it already, PASV and EPSV wait for the client here, and PROT P adds TLS.
+ */
+int attachDataConn(void) {
+    if (gSession.dataConnfd < 0 && acceptDataConn() < 0) {
+        return -1;
+    }
+    return secureDataConn();
 }
 
 /** Return a valid port number from an environment variable, or 0. */
