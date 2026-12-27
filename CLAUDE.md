@@ -4,13 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-An FTP server (`src/server/`) and client (`src/client/`) written using only C and the POSIX socket API, with no external libraries. `web/viewer.py` is a small read-only web view of session sandboxes, written with the Python standard library only (no pip dependencies). Both link the helpers in `src/common/`. `make` writes objects to `build/` and the `srv` and `cli` binaries to the repository root, where the tests and `logfile` path expect them.
+An FTP server (`src/server/`) and client (`src/client/`) written in C with the POSIX socket API. The default build uses no external libraries; `make TLS=1` adds TLS to the server with OpenSSL, the only optional dependency. `web/viewer.py` is a small read-only web view of session sandboxes, written with the Python standard library only (no pip dependencies). Both link the helpers in `src/common/`. `make` writes objects to `build/` and the `srv` and `cli` binaries to the repository root, where the tests and `logfile` path expect them.
 
 ## Commands
 
 ```sh
 make                # build srv and cli
 make test           # build, then run the full end-to-end test suite
+make TLS=1          # build with TLS (OpenSSL; openssl@3 from Homebrew on macOS); also: make test TLS=1
 make clean
 
 # Run a single test (srv and cli must already be built)
@@ -29,7 +30,7 @@ npm/build-client.sh darwin
 deploy/deploy.sh
 ```
 
-CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an error where macOS clang does not, so also build in a Linux container (`ubuntu:latest`) before pushing.
+CI runs on Ubuntu and macOS, each with and without `TLS=1`. Both builds write the same `srv` and `cli`; the Makefile keeps their objects apart (`build/`, `build/tls/`) and relinks when the mode changes. Ubuntu's gcc reports `warn_unused_result` as an error where macOS clang does not, so also build in a Linux container (`ubuntu:latest`) before pushing.
 
 ## Architecture
 
@@ -43,6 +44,10 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 - Fork sessions with `forkSession`, which gives them a higher OOM score than the parent. The parent is not dumpable either, so its `/proc` files belong to root. The log is one `O_APPEND` descriptor opened by the parent (`openLog`) and inherited; write each line with a single `write`. Each slot's keep byte is a mapping of its own, and a session unmaps all but its own.
 - `readCommand` enforces the login deadline, `MYFTP_LOGIN_TIMEOUT` seconds from connect to login however much the client sends; only the time spent checking a password is added to it, and until login a blocked reply also fails after that time. Anything else that runs before login must count against `gSession.loginDeadline`. Sessions close after `MYFTP_IDLE_TIMEOUT` without a command, and data sockets fail after `MYFTP_DATA_TIMEOUT` without progress.
 - The parent listens on two sockets, IPv4 and IPv6 with `IPV6_V6ONLY`, so IPv4 clients never appear as `::ffff:a.b.c.d`. Addresses are `sockaddr_storage` handled with `src/common/addr.c` (shared with the client): compare them with `sameHost` or `samePrefix`, never as text. `gSession.clientIp` is only for the log.
+- In a session, read, write and close the control and data sockets only with `netRead`, `netReadWithin`, `netWriteFull` and `netClose` (`src/common/net.c`); `writeFull` is for files. End a transfer with `finishDataConn` only if it is complete, otherwise with `closeDataConn`.
+- TLS is explicit FTPS (RFC 4217). `tls.c` (`src/common/`) is the only file that uses OpenSSL, under `#ifdef MYFTP_TLS` with stubs for the default build; `netStartTls` attaches a finished handshake to a descriptor and the `net*` functions then use it. TLS sockets are non-blocking and `tls.c` waits as `SO_RCVTIMEO` and `SO_SNDTIMEO` say, so never use a raw `read` or `poll` on them: decrypted bytes may wait where `poll` cannot see them (`netPending`).
+- `secure.c` holds the settings, `AUTH`, `PBSZ`, `PROT` and the data handshake. The parent loads the certificate and key (`initTls`) and, before accepting, loads them again when either file has changed (`reloadTls`), keeping the old pair if that fails. Sessions inherit them and must never open these files or the OpenSSL configuration, which Landlock denies. Every handshake is limited to 10 seconds and to the login deadline.
+- A TLS stream ends only with `close_notify`: `netRead` returns -1 without one, so a cut upload gets `550`, and `finishDataConn` sends it only after a complete download or listing, or in answer to the client's own after an upload, even one refused with `552`. TLS session tickets work only within one session (a random session ID context), and data connections send none, because a client that never reads them would reset the connection.
 - Commands flow from `processClientSession` (`session.c`, line-based reads) through `runLine`, which checks, splits (`splitCmd`) and logs one line, to `handleAuthCmd` (`auth.c`) before login or `dispatchFtpCmd` (`session.c`) after login, then to the `exec*` functions in the per-area modules.
 - `passwd` lines are `name:$pbkdf2-sha256$<iterations>$<32 hex salt>$<64 hex hash>:...`; `srv hashpw` (`pwhash.c`) prints the hash field, and `checkPasswdFile` (`auth.c`) refuses to start on any other entry, naming the line but never its text. `sha256.c` holds SHA-256, HMAC and PBKDF2 and is checked against published vectors by `tests/hash_vectors.c`.
 - `USER` always gets `331` and never resets `authFailCount`; `userMatch` spends the highest iteration count in `passwd` for every user, known or not. Keep both, so that replies and timing do not reveal which users exist.
@@ -50,7 +55,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ### Web view
 
-- With `MYFTP_SANDBOX` and `MYFTP_WEB_URL` set, the server names each sandbox `session-<128-bit hex token>` and sends `230-Watch your files live: <url>/s/<token>` before `230`. The token is the only access control, so it must never reach a log: that line is written with `writeFull`, not `sendReply`, and the viewer logs routes without paths.
+- With `MYFTP_SANDBOX` and `MYFTP_WEB_URL` set, the server names each sandbox `session-<128-bit hex token>` and sends `230-Watch your files live: <url>/s/<token>` before `230`. The token is the only access control, so it must never reach a log: that line is written with `netWriteFull`, not `sendReply`, and the viewer logs routes without paths.
 - `web/viewer.py` serves `/s/<token>`, `/s/<token>/files` (JSON listing) and `/s/<token>/raw/<path>`. The listing carries each file's ready-made URL, because a browser cannot encode a name that is not valid UTF-8. Keep uploaded content inert: previews are `text/plain` rendered with `textContent`, downloads are attachments, and every path component is checked with `lstat` so `..` and symbolic links are refused.
 - In production `myftp` is alone on the IPv6-enabled `ftp` network, so it sees the real addresses of IPv6 clients; the per-network limits and the passive peer check depend on that. Both containers share the `sessions` tmpfs volume (the viewer mounts it read-only) and run as UID 10001.
 
@@ -65,7 +70,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ### Tests
 
-`tests/test_web.py` covers the viewer alone and together with the server. `tests/test_ftp.py` starts the real `srv` and verifies it over TCP. `FtpTestCase` creates a temporary directory with the config files (its `passwd` uses few iterations, so logins stay fast under sanitizers) and data root for each test and starts the server on a free port, so new tests should inherit from it. It raises the connection limits by default because every test client comes from `127.0.0.1` or `::1`; set `extra_env` (or restart the server as `LimitTests` does) to test other settings. `tests/path_probe.c` calls the `path.c` helpers directly, because no client can time a change between resolving a path and using it, and `tests/addr_check.c` checks the address helpers with addresses that cannot be reached over loopback; `tests/slot_check.c` includes `main.c` to do the same for `reserveSlot`. IPv6 tests are skipped only if `::1` is unavailable. `tests/confine_probe.c` confines itself with `confine.c` and tries forbidden operations, and `tests/block_landlock.c` runs a command as if the kernel had no Landlock. Set `MYFTP_TEST_LANDLOCK=1` to make the suite fail if Landlock is not active.
+`tests/test_web.py` covers the viewer alone and together with the server. `tests/test_ftp.py` starts the real `srv` and verifies it over TCP. `FtpTestCase` creates a temporary directory with the config files (its `passwd` uses few iterations, so logins stay fast under sanitizers) and data root for each test and starts the server on a free port, so new tests should inherit from it. It raises the connection limits by default because every test client comes from `127.0.0.1` or `::1`; set `extra_env` (or restart the server as `LimitTests` does) to test other settings. `tests/path_probe.c` calls the `path.c` helpers directly, because no client can time a change between resolving a path and using it, and `tests/addr_check.c` checks the address helpers with addresses that cannot be reached over loopback; `tests/slot_check.c` includes `main.c` to do the same for `reserveSlot`. IPv6 tests are skipped only if `::1` is unavailable. `tests/confine_probe.c` confines itself with `confine.c` and tries forbidden operations, and `tests/block_landlock.c` runs a command as if the kernel had no Landlock. Set `MYFTP_TEST_LANDLOCK=1` to make the suite fail if Landlock is not active. `tests/test_tls.py` creates its certificates with the `openssl` command and is skipped if `srv` has no TLS; with `MYFTP_TEST_TLS=1` (set in CI's TLS jobs) it fails instead.
 
 ## Protocol behavior rules
 
@@ -79,11 +84,14 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 - Every client-supplied path must go through `resolvePath` (`path.c`) before touching the file system: `PATH_FOLLOW` for reading or entering an existing path, `PATH_ENTRY` for creating, deleting or renaming the entry itself. The result may be stale by the time it is used, so pass it only to the helpers in `path.c` (`openResolved`, `openDirResolved`, `statResolved`, `statEntry`, `chdirResolved`, `mkdirResolved`, `unlinkResolved`, `renameResolved`), never to `open`, `stat` or `rename`: they walk from `gSession.rootFd` with `O_NOFOLLOW`, so a directory swapped for a link gets `550`. Paths are virtual: `/` is the session root, `..` at the root stays there, and `PWD` never shows the real path.
 - `PORT` and `EPRT` (`execPort`) only connect back to the control connection's IP on a port of 1024 or above; anything else gets `500` without a connection attempt. The parsed address is only compared: what is dialled is a copy of `gSession.peer` with the port changed. The connect is limited to 10 seconds and a failure gets `425`.
 - On an IPv6 control connection `PASV` and `PORT` get `522`, and `EPSV`/`EPRT` accept only the protocol of the control connection. After `EPSV ALL`, `PASV`, `PORT` and `EPRT` get `503`.
+- Before login only `USER`, `PASS`, `QUIT`, `FEAT`, `AUTH`, `PBSZ` and `PROT` are known; anything else gets `530` and a disconnect, so that a browser sent here cannot get through its HTTP headers.
+- `AUTH TLS` is accepted once, before login. If more bytes arrived with it, the session ends without a handshake, because they were not protected; it also forgets the pending `USER` but not `authFailCount`. `AUTH SSL` gets `504` and the connection stays open, as `curl` tries it first. `PROT` needs `PBSZ` first, and `CCC` stays `502`.
+- The data handshake runs after `150`, with the server on the server's side in active mode too (`attachDataConn`); if it fails, the reply is `425`. With `MYFTP_TLS_REQUIRED=1`, `USER` in clear gets `530` and a transfer without `PROT P` gets `521`.
 - When adding a command, register it in `dispatchFtpCmd`, and update the `FEAT` reply and `keepsRest` if needed.
 
 ## Scope
 
-Security hardening is in scope so the server can run as a public read-only demo: confining paths to `MYFTP_ROOT`, rejecting FTP bounce in `PORT` and `EPRT`, per-session sandboxes with a quota, and connection and idle limits. The read-only session web view is in scope as a portfolio showcase. Distributing the client through npm is in scope. Password hashing is in scope. Windows support and TLS are out of scope. When a change lands, update the "한계" (limitations) section of the README in the same commit so it stays accurate.
+Security hardening is in scope so the server can run as a public read-only demo: confining paths to `MYFTP_ROOT`, rejecting FTP bounce in `PORT` and `EPRT`, per-session sandboxes with a quota, and connection and idle limits. The read-only session web view is in scope as a portfolio showcase. Distributing the client through npm is in scope. Password hashing is in scope. TLS is in scope, with OpenSSL as an optional build; the default build must stay free of libraries. Windows support is out of scope. When a change lands, update the "한계" (limitations) section of the README in the same commit so it stays accurate.
 
 Check the course's rules on publishing assignments before making this repository public.
 

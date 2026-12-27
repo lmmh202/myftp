@@ -5,8 +5,14 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
+        tls: [0, 1]
     runs-on: ${{ matrix.os }}
+    env:
+      # When set, TLS tests that would be skipped fail instead.
+      MYFTP_TEST_TLS: ${{ matrix.tls == 1 && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
-      - run: make CFLAGS="-O1 -g -Wall -Wextra -Werror -std=gnu11 -fsanitize=address,undefined" LDFLAGS=
+      - if: matrix.tls == 1 && runner.os == 'macOS'
+        run: brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+      - run: make TLS=${{ matrix.tls }} CFLAGS="-O1 -g -Wall -Wextra -Werror -std=gnu11 -fsanitize=address,undefined" LDFLAGS=
       - run: python3 -m unittest discover -s tests -v

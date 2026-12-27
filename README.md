@@ -1,6 +1,6 @@
 # myftp
 
-C와 POSIX 소켓 API만으로 작성한 FTP 서버와 클라이언트입니다. 외부 라이브러리 없이 동작하며 `curl`, Python `ftplib` 같은 표준 클라이언트와 호환됩니다.
+C와 POSIX 소켓 API로 작성한 FTP 서버와 클라이언트입니다. 기본 빌드는 외부 라이브러리를 쓰지 않고, TLS가 필요할 때만 OpenSSL과 함께 빌드합니다. `curl`, Python `ftplib` 같은 표준 클라이언트와 호환됩니다.
 
 시스템 프로그래밍 수업 과제로 만든 FTP 구현을 확장한 프로젝트입니다.
 
@@ -9,6 +9,7 @@ C와 POSIX 소켓 API만으로 작성한 FTP 서버와 클라이언트입니다.
 - 클라이언트마다 프로세스를 `fork`하는 동시 접속 서버
 - Active(`PORT`, `EPRT`), Passive(`PASV`, `EPSV`) 데이터 채널
 - IPv4와 IPv6 접속
+- TLS 암호화 접속(`AUTH TLS`, 서버, 선택 빌드)
 - `REST` / `APPE` 기반 다운로드·업로드 이어받기
 - `SIZE`, `MDTM`, `FEAT`, `NOOP`, `SYST`
 - ASCII/Binary 전송, 디렉터리 조작, IP 접근 제어, 세션 로그
@@ -36,6 +37,16 @@ ftp> reget blob.bin   # 로컬 파일 크기부터 이어서 다운로드
 ftp> reput blob.bin   # 서버 파일 크기부터 이어서 업로드
 ftp> passive off      # Active 방식으로 전환, 연결에 실패하면 자동으로 Passive로 돌아감
 ftp> size "my file.txt"  # 공백이 있는 이름은 따옴표로 묶거나 my\ file.txt로 입력
+```
+
+서버에서 TLS를 쓰려면 OpenSSL과 함께 빌드하고 인증서를 지정합니다. macOS에서는 Homebrew의 `openssl@3`을, Ubuntu와 Debian에서는 `libssl-dev`를 먼저 설치해야 합니다.
+
+```sh
+make TLS=1
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=localhost \
+  -addext subjectAltName=DNS:localhost -keyout /tmp/ftp.key -out /tmp/ftp.crt
+MYFTP_TLS_CERT=/tmp/ftp.crt MYFTP_TLS_KEY=/tmp/ftp.key ./srv 2121
+curl --ssl-reqd --cacert /tmp/ftp.crt -u demo:demo123 ftp://localhost:2121/
 ```
 
 Docker로 실행한 뒤 표준 클라이언트로 접속할 수 있습니다.
@@ -95,6 +106,11 @@ sequenceDiagram
 - 동시 접속은 전체 20개, 네트워크(IPv4 주소 하나 또는 IPv6 /64)당 6개까지 받고, 절반 이상 차면 새 접속은 이미 3개 이상 쓰는 네트워크에서 받지 않습니다. IPv6 /48 하나는 전체의 절반까지만 쓸 수 있습니다. 한도를 넘으면 서버가 찬 것인지 네트워크 한도인지 구분해 `421`로 거절합니다.
 - 접속 후 60초 안에 로그인하지 않거나(서버가 비밀번호를 확인하는 시간은 제외), 명령 없이 300초가 지나거나, 데이터 전송이 60초 멈추면 연결을 끊습니다. 로그인에 실패하면 1초 지연한 뒤 응답하고, 한 연결에서 세 번 실패하면 연결을 끊습니다.
 - 비밀번호는 직접 구현한 PBKDF2-HMAC-SHA256(솔트 16바이트, 60만 회) 해시로만 저장하고 상수 시간에 비교합니다. 없는 사용자에게도 같은 응답을 같은 계산량으로 보내 사용자 이름이 드러나지 않습니다.
+- `make TLS=1` 빌드에 인증서를 지정하면 `AUTH TLS`로 제어 연결을, `PROT P`로 데이터 연결을 암호화합니다 (RFC 4217, TLS 1.2 이상). `AUTH SSL`에는 연결을 끊지 않고 `504`를 응답하고, `FEAT`는 로그인 전에도 받습니다.
+- `AUTH`와 함께 평문으로 끼워 보낸 명령은 실행하지 않고 연결을 끊습니다. TLS 핸드셰이크는 전체 10초로 제한하고, 레코드를 일부만 보내며 시간을 끌어도 유휴·로그인 제한 시간이 그대로 적용됩니다.
+- TLS 업로드가 종료 알림(`close_notify`) 없이 끊기면 `550`을 응답하고, 서버도 다운로드와 목록을 끝까지 보냈을 때만 종료 알림을 보내 잘린 파일이 온전한 것처럼 보이지 않습니다.
+- ALPN 목록에 `ftp`가 없는 TLS 클라이언트는 거부해, 같은 도메인의 웹 서비스로 가려던 브라우저가 FTP 서버로 유도되는 공격(ALPACA)을 막습니다.
+- 인증서와 키는 부모 프로세스만 읽고, 파일이 바뀌면 재시작 없이 새 세션부터 적용합니다. 새 파일을 읽지 못하거나 둘이 맞지 않으면 기존 인증서를 계속 씁니다.
 - `SIGTERM`이나 `SIGINT`를 받으면 진행 중인 세션을 끊고 세션별 폴더를 모두 지운 뒤 바로 종료합니다.
 
 ## 설정
@@ -119,6 +135,8 @@ sequenceDiagram
 | `MYFTP_SANDBOX_GRACE`, `MYFTP_SANDBOX_MAX_ENDED` | 접속 종료 후 격리 폴더를 남겨 두는 시간(초, 0이면 즉시 삭제)과 개수 (기본 600, 20) |
 | `MYFTP_WEB_URL` | 세션 전용 웹 링크의 주소. 지정하면 로그인 응답에 `<주소>/s/<토큰>`을 알려 줌 (`MYFTP_SANDBOX` 필요) |
 | `MYFTP_CONFINE` | Landlock을 쓸 수 없을 때의 동작. `auto`(기본)는 로그에 한 줄 남기고 계속하며, `require`는 시작하지 않음. 다른 값이면 시작하지 않음 |
+| `MYFTP_TLS_CERT`, `MYFTP_TLS_KEY` | PEM 형식의 인증서(체인 포함)와 암호 없는 개인 키 경로. 둘 다 지정해야 TLS를 쓸 수 있고, 읽지 못하거나 TLS 없이 빌드한 서버면 시작하지 않음. 키는 `MYFTP_ROOT` 밖에 두어야 함 |
+| `MYFTP_TLS_REQUIRED` | `1`이면 TLS 없는 로그인(`530`)과 데이터 전송(`521`)을 거부 (기본 `0`) |
 | `MYFTP_LOG` | 로그 파일 경로 (기본은 `srv` 실행 파일 옆의 `logfile`). 시작할 때 한 번만 열므로 파일을 교체하면 서버를 다시 시작해야 함 |
 | `MYFTP_MAX_CLIENTS`, `MYFTP_MAX_PER_IP` | 전체, 네트워크(IPv4 주소 또는 IPv6 /64)별 동시 접속 수 (기본 20, 6) |
 | `MYFTP_BUSY_PER_IP` | 전체의 절반 이상이 찼을 때의 네트워크별 동시 접속 수 (기본 3, `MYFTP_MAX_PER_IP`보다 크면 무시) |
@@ -127,7 +145,7 @@ sequenceDiagram
 
 ## 배포
 
-Docker 이미지는 root가 아닌 사용자로 실행되며, 세션별 격리 공간이 기본으로 켜져 있습니다. `docker-compose.prod.yml`은 여기에 더해 읽기 전용 파일 시스템, 커널 권한 제거, 메모리·CPU·프로세스 수 제한을 적용하고, 세션 폴더를 tmpfs에 둡니다. `MYFTP_CONFINE: require`도 지정하므로 호스트 커널에서 Landlock을 쓸 수 있어야 합니다 (Linux 5.19 이상, `/sys/kernel/security/lsm`에 `landlock` 포함).
+Docker 이미지는 root가 아닌 사용자로 실행되며, 세션별 격리 공간이 기본으로 켜져 있습니다. TLS도 포함해 빌드합니다. `docker-compose.prod.yml`은 여기에 더해 읽기 전용 파일 시스템, 커널 권한 제거, 메모리·CPU·프로세스 수 제한을 적용하고, 세션 폴더를 tmpfs에 둡니다. `MYFTP_CONFINE: require`도 지정하므로 호스트 커널에서 Landlock을 쓸 수 있어야 합니다 (Linux 5.19 이상, `/sys/kernel/security/lsm`에 `landlock` 포함). TLS 인증서는 호스트의 `/opt/myftp-certs`(소유자 `root:10001`, 권한 `0750`)에서 읽으므로, 배포하기 전에 `ftp.crt`(`0444`)와 `ftp.key`(`0400`)를 소유자 `10001:10001`로 넣어 두어야 합니다.
 
 ```sh
 deploy/deploy.sh   # 커밋된 HEAD를 SSH로 OCI 인스턴스에 보내 그곳에서 빌드하고 재시작
@@ -155,7 +173,8 @@ git tag v0.1.0 && git push origin v0.1.0           # 게시
 ## 테스트
 
 ```sh
-make test
+make test          # TLS 테스트는 건너뜀
+make test TLS=1    # TLS 테스트까지 실행 (openssl 명령 필요)
 ```
 
 실제 서버를 띄워 `ftplib`, `curl`, 자체 클라이언트로 검증하는 종단 간 테스트 74개가 있습니다. 바이트 단위 무결성, 세 가지 데이터 채널 방식, 이어받기 경계값, 동시 접속, 전송 중단, 루트 밖 경로 차단, FTP bounce 차단, 세션 격리와 용량 제한, 접속 수와 시간 제한, 세션 웹 뷰의 경로 차단과 보안 헤더를 확인합니다.
@@ -166,12 +185,15 @@ make test
 
 ## 한계
 
-인터넷에 공개할 때는 `MYFTP_SANDBOX`를 켜고 컨테이너 안에서 실행하며, 통신이 평문이므로 데모 전용 계정만 사용해야 합니다.
+인터넷에 공개할 때는 `MYFTP_SANDBOX`를 켜고 컨테이너 안에서 실행하며, 평문 접속을 허용하는 동안에는 데모 전용 계정만 사용해야 합니다.
 
-- 통신이 암호화되지 않습니다 (TLS 미지원).
+- TLS는 `make TLS=1` 빌드에서 지원하며, 공개 데모는 호환성을 위해 평문 접속도 허용합니다. 평문으로 접속하면 비밀번호와 파일 내용이 네트워크에 그대로 드러납니다. `MYFTP_TLS_REQUIRED=1`은 이런 로그인을 거부하지만, 클라이언트가 응답을 확인하지 않고 먼저 보낸 비밀번호까지 막지는 못합니다.
+- 자체 클라이언트(`cli`, npm)는 아직 TLS로 접속하지 못합니다.
+- TLS 업로드를 `close_notify` 없이 끝내는 클라이언트는 파일을 모두 보냈어도 `550`을 받습니다.
+- OpenSSL의 보안 수정은 이미지를 다시 빌드해야 적용됩니다.
 - 비밀번호 해시(PBKDF2)는 메모리를 많이 쓰는 방식이 아니어서, `passwd`가 유출되면 짧은 비밀번호는 GPU로 추측할 수 있습니다.
 - 로그인마다 해시 계산에 CPU를 쓰므로, CPU 제한이 작은 환경에서 로그인이 한꺼번에 몰리면 응답이 몇 초씩 늦어집니다.
-- 세션 프로세스가 취약점으로 장악되면 Landlock이 있어도 외부와 내부 네트워크에 연결하고, `passwd`의 해시와 부모에게서 물려받은 메모리(다른 세션의 폴더 이름이 남아 있을 수 있음)를 읽고, 다른 파일의 크기 같은 정보를 확인하고, 로그를 고칠 수 있습니다. 커널 취약점도 막지 못합니다.
+- 세션 프로세스가 취약점으로 장악되면 Landlock이 있어도 외부와 내부 네트워크에 연결하고, `passwd`의 해시와 부모에게서 물려받은 메모리(TLS 개인 키가 들어 있고, 다른 세션의 폴더 이름이 남아 있을 수 있음)를 읽고, 다른 파일의 크기 같은 정보를 확인하고, 로그를 고칠 수 있습니다. 커널 취약점도 막지 못합니다.
 - macOS와 5.19보다 오래된 Linux에는 쓸 수 있는 Landlock이 없어 경로 처리와 프로세스 제한만 적용됩니다. 이때 장악된 세션은 서버와 같은 사용자의 파일을 모두 열 수 있습니다.
 - `MYFTP_SANDBOX`를 쓰지 않으면 모든 세션이 `MYFTP_ROOT`를 함께 씁니다. Landlock이 켜져 있으면 그 안의 심볼릭 링크와 FIFO는 이름을 바꿀 수 없습니다 (`550`).
 - 서버를 root로 실행하면 세션도 root 권한을 가집니다. 막지는 않고 로그에 경고만 남깁니다.

@@ -2,16 +2,24 @@
 
 #include "session.h"
 
-/** Close the data connection and passive listener. */
+/** Close the data connection and passive listener. Without finishDataConn, a transfer counts as cut off. */
 void closeDataConn(void) {
     if (gSession.dataConnfd >= 0) {
-        close(gSession.dataConnfd);
+        netClose(gSession.dataConnfd, 0);
         gSession.dataConnfd = -1;
     }
     if (gSession.pasvListenfd >= 0) {
         close(gSession.pasvListenfd);
         gSession.pasvListenfd = -1;
     }
+}
+
+/** End a complete transfer. Returns -1 if the client could not be told that it is complete. */
+int finishDataConn(void) {
+    int rc = netClose(gSession.dataConnfd, 1);
+
+    gSession.dataConnfd = -1;
+    return rc;
 }
 
 /** A transfer may start once PORT connected or PASV/EPSV is listening. */
@@ -30,16 +38,13 @@ void setDataTimeout(int fd) {
 }
 
 /** Accept the passive connection, ignoring peers other than the control client. */
-int attachDataConn(void) {
+static int acceptDataConn(void) {
     struct pollfd pfd;
     struct sockaddr_storage peer;
     socklen_t peerLen;
     int fd;
     int n;
 
-    if (gSession.dataConnfd >= 0) {
-        return 0;
-    }
     if (gSession.pasvListenfd < 0) {
         return -1;
     }
@@ -71,6 +76,17 @@ int attachDataConn(void) {
     setDataTimeout(fd);
     gSession.dataConnfd = fd;
     return 0;
+}
+
+/**
+ * After 150: get the data connection ready for the transfer. PORT has connected
+ * it already, PASV and EPSV wait for the client here, and PROT P adds TLS.
+ */
+int attachDataConn(void) {
+    if (gSession.dataConnfd < 0 && acceptDataConn() < 0) {
+        return -1;
+    }
+    return secureDataConn();
 }
 
 /** Return a valid port number from an environment variable, or 0. */

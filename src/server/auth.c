@@ -261,6 +261,10 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
     char msg[BUF_SIZE];
 
     if (strcmp(cmd, "USER") == 0) {
+        if (tlsMissing(connfd)) {
+            sendReply(connfd, 530, "TLS is required, send AUTH TLS first.");
+            return 0;
+        }
         // Never reveal here whether the user exists, and never reset
         // authFailCount: it limits the guesses of the whole connection.
         snprintf(gSession.clientUser, sizeof(gSession.clientUser), "%s", arg1 != NULL ? arg1 : "");
@@ -295,7 +299,7 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
             const char *token = sandboxToken();
             if (web != NULL && web[0] != '\0' && token != NULL) {
                 snprintf(msg, sizeof(msg), "230-Watch your files live: %s/s/%s\r\n", web, token);
-                writeFull(connfd, msg, strlen(msg));
+                netWriteFull(connfd, msg, strlen(msg));
             }
             snprintf(msg, sizeof(msg), "User %s logged in.", gSession.clientUser);
             sendReply(connfd, 230, msg);
@@ -308,11 +312,31 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
         return failLogin(connfd);
     }
 
+    if (strcmp(cmd, "FEAT") == 0) {
+        execFeat(connfd);
+        return 0;
+    }
+
+    if (strcmp(cmd, "AUTH") == 0) {
+        return execAuth(connfd, trimArg(arg1));
+    }
+
+    if (strcmp(cmd, "PBSZ") == 0) {
+        execPbsz(connfd, trimArg(arg1));
+        return 0;
+    }
+
+    if (strcmp(cmd, "PROT") == 0) {
+        execProt(connfd, trimArg(arg1));
+        return 0;
+    }
+
     if (strcmp(cmd, "QUIT") == 0) {
         sendReply(connfd, 221, "Goodbye.");
         return -1;
     }
 
+    // Not 502: a browser sent here by another site must not get through its headers.
     sendReply(connfd, 530, "Failed to log-in");
     return -1;
 }

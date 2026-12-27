@@ -1,11 +1,13 @@
 FROM debian:bookworm-slim AS build
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev make
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libssl-dev make
 WORKDIR /src
 COPY Makefile ./
 COPY src ./src
-RUN make srv cli
+RUN make TLS=1 srv cli
 
 FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3 \
+    && rm -rf /var/lib/apt/lists/*
 # A fixed unprivileged user, so tmpfs mounts in compose can be owned by its UID.
 RUN groupadd --system --gid 10001 ftp \
     && useradd --system --uid 10001 --gid ftp --no-create-home --shell /usr/sbin/nologin ftp

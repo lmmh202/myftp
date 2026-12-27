@@ -24,7 +24,9 @@ printf 'IMAGE_TAG=%s\\nMYFTP_PASV_ADDR=%s\\n' $tag $pasv >.env
 cd ..; rm -rf myftp; mv myftp.new myftp"
 ssh "$host" "set -e
 cd /opt/stacks/myftp
-docker compose up -d --build
+# --pull picks up fixed base images; the OpenSSL package is installed again on top of a new one.
+docker compose build --pull
+docker compose up -d
 docker compose ps --format '{{.Name}} {{.Image}} {{.Status}}'
 # Keep the three newest images of each service for rollback.
 for repo in myftp myftp-web; do

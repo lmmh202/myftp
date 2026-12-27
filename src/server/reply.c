@@ -32,7 +32,7 @@ static int writeReply(int connfd, int code, const char *msg, const char *note) {
         }
     }
     memcpy(line + len, "\r\n", 3);
-    if (writeFull(connfd, line, len + 2) < 0) {
+    if (netWriteFull(connfd, line, len + 2) < 0) {
         return -1;
     }
 

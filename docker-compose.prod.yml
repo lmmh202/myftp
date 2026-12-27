@@ -18,6 +18,10 @@ services:
       # host first, or the container restarts in a loop: "uname -r" must be 5.19 or later and
       # "cat /sys/kernel/security/lsm" must include landlock.
       MYFTP_CONFINE: require
+      # Clients may use AUTH TLS, but plain FTP still works: the published curl commands and
+      # older npm clients depend on it.
+      MYFTP_TLS_CERT: /certs/ftp.crt
+      MYFTP_TLS_KEY: /certs/ftp.key
     ports:
       - "2121:2121"
       - "30000-30019:30000-30019"
@@ -27,6 +31,18 @@ services:
     volumes:
       - sessions:/sessions
       - logs:/var/log/myftp
+      # Must exist on the host first, or the container does not start: the directory
+      # /opt/myftp-certs (0750, root:10001) with ftp.crt (0444) and ftp.key (0400), both owned
+      # by 10001:10001. lmmh202/infra copies them from Caddy. To renew them, rename new files
+      # into place, the key first; the server notices without a restart. Mount the directory,
+      # not the files, because a file mount would keep showing the old ones. Keep it outside
+      # /opt/stacks/myftp, which every deploy replaces.
+      - type: bind
+        source: /opt/myftp-certs
+        target: /certs
+        read_only: true
+        bind:
+          create_host_path: false
     cap_drop:
       - ALL
     security_opt:

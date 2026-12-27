@@ -1541,7 +1541,8 @@ class ConfinementTests(FtpTestCase):
     def test_forbidden_operations(self):
         probe = os.path.join(self.tmp, "probe")
         build_c(probe, "-Wl,--wrap=syscall", "tests/confine_probe.c", "src/server/confine.c",
-                "src/server/reply.c", "src/common/io.c")
+                "src/server/reply.c", "src/common/io.c", "src/common/net.c",
+                "src/common/tls.c")
         boxes = [os.path.join(self.tmp, "sessions", f"session-{n}") for n in "ab"]
         # 0 uses the real version; the others make the kernel look older.
         for abi, wrapper in ((0, ()), (2, ()), (3, ()), (5, ()), (1, ()), (0, self.blocker(444))):
