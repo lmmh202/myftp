@@ -4,8 +4,11 @@ import hashlib
 import io
 import os
 import re
+import resource
 import shutil
+import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -740,6 +743,25 @@ class BundledClientTests(FtpTestCase):
         self.assertIn("230 User demo logged in.", done.stdout)
         self.assertIn("257", done.stdout)
 
+    def test_failed_local_write_is_reported(self):
+        def limit_file_size():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)  # so write() fails with EFBIG
+            resource.setrlimit(resource.RLIMIT_FSIZE, (100_000, 100_000))
+
+        done = subprocess.run(
+            [CLI, "-u", f"{USER}:{PASSWORD}", HOST, str(self.port)],
+            input="get blob.bin\npwd\nquit\n", cwd=self.local, preexec_fn=limit_file_size,
+            capture_output=True, text=True, timeout=30)
+        self.assertIn("Error: cannot write local file", done.stderr)
+        self.assertNotIn("OK.", done.stdout)
+        self.assertIn("PWD\n257 ", done.stdout)
+
+    def test_uncreatable_local_file_keeps_replies_in_sync(self):
+        os.mkdir(os.path.join(self.local, "blob.bin"))
+        out = self.run_cli("get blob.bin", "pwd")
+        self.assertIn("Error: cannot create local file", out)
+        self.assertIn("PWD\n257 ", out)
+
 
 class ScriptedServer:
     """A small FTP server for one client session that records the exact command bytes.
@@ -842,6 +864,8 @@ class ScriptedServer:
 
 class ScriptedClientTests(unittest.TestCase):
     """The bundled client against scripted servers, checking the bytes it sends."""
+
+    SWITCHED = "Switching to passive mode"
 
     def setUp(self):
         self.local = tempfile.mkdtemp(prefix="myftp-cli-")
@@ -981,6 +1005,176 @@ class ScriptedClientTests(unittest.TestCase):
             self.run_cli(server, "pwd")
         self.assertNotEqual(self.returncode, 0)
         self.assertEqual(server.verbs(), ["USER", "PASS"])
+
+    # Active mode
+
+    def test_active_server_that_connects_after_the_command(self):
+        self.write_local("up.bin")
+        with ScriptedServer() as server:
+            out = self.run_cli(server, "passive off", "get blob.bin", "put up.bin")
+        self.assertEqual(server.verbs()[2:], ["PORT", "RETR", "PORT", "STOR", "QUIT"])
+        self.assertNotIn(self.SWITCHED, out)
+        self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+        self.assertEqual(server.uploaded, PAYLOAD)
+
+    def test_active_server_that_connects_before_150(self):
+        def retr(server, arg):
+            with server.open_data() as data:
+                server.reply("150 Opening data connection")
+                data.sendall(PAYLOAD)
+            return "226 Done"
+
+        with ScriptedServer({"RETR": retr}) as server:
+            out = self.run_cli(server, "passive off", "get blob.bin")
+        self.assertNotIn(self.SWITCHED, out)
+        self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+
+    def test_refused_port_falls_back_to_passive(self):
+        with ScriptedServer({"PORT": "500 Illegal PORT command."}) as server:
+            out = self.run_cli(server, "passive off", "get blob.bin", "get blob.bin",
+                               "passive off", "get blob.bin")
+        self.assertEqual(server.verbs()[2:], ["PORT", "PASV", "RETR", "PASV", "RETR",
+                                              "PORT", "PASV", "RETR", "QUIT"])
+        self.assertEqual(out.count(self.SWITCHED), 2)
+        self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+
+    def failing_in_active_mode(self, verb, fail):
+        """A reply function that calls fail for a PORT transfer and serves a PASV one."""
+        def answer(server, arg):
+            if server.port_target is not None:
+                return fail(server)
+            return getattr(server, "do_" + verb)(arg)
+        return answer
+
+    def test_425_falls_back_to_passive(self):
+        def fail(server):
+            server.port_target = None
+            server.reply("150 Opening data connection")
+            return "425 Cannot open data connection."
+
+        self.write_local("up.bin")
+        self.write_local("blob.bin", PAYLOAD[:1000])
+        with ScriptedServer({"RETR": self.failing_in_active_mode("RETR", fail),
+                             "STOR": self.failing_in_active_mode("STOR", fail),
+                             "SIZE": "213 1000"}) as server:
+            out = self.run_cli(server, "passive off", "put up.bin",
+                               "passive off", "reput up.bin", "pwd")
+        self.assertEqual(server.verbs()[2:], [
+            "PORT", "STOR", "PASV", "STOR",
+            "SIZE", "PORT", "REST", "STOR", "PASV", "REST", "STOR", "PWD", "QUIT"])
+        self.assertEqual(out.count(self.SWITCHED), 2)
+        self.assertIn(f"OK. {len(PAYLOAD)} bytes is sent.", out)
+        self.assertEqual(server.uploaded, PAYLOAD[1000:])
+
+    def test_reset_before_any_data_falls_back_to_passive(self):
+        def fail(server):
+            server.reply("150 Opening data connection")
+            reset(server.open_data())
+            return "426 Connection closed; transfer aborted."
+
+        with ScriptedServer({"RETR": self.failing_in_active_mode("RETR", fail)}) as server:
+            out = self.run_cli(server, "passive off", "get blob.bin")
+        self.assertIn(self.SWITCHED, out)
+        self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+
+    def test_no_connection_falls_back_after_a_timeout(self):
+        def fail(server):
+            server.port_target = None
+            server.reply("150 Opening data connection")  # and never connects
+
+        # Both servers at once, because each costs the full 10 second wait.
+        results = {}
+
+        def session(late):
+            local = os.path.join(self.local, str(late))
+            os.mkdir(local)
+            replies = {"RETR": self.failing_in_active_mode("RETR", fail)}
+            if late:
+                replies["PASV"] = lambda s, a: (s.reply("425 Too late."), s.do_PASV(a))[1]
+            with ScriptedServer(replies) as server:
+                start = time.monotonic()
+                done = subprocess.run(
+                    [CLI, "-u", "demo:demo123", HOST, str(server.port)], cwd=local,
+                    input="passive off\nget blob.bin\npwd\nquit\n", capture_output=True,
+                    text=True, timeout=40)
+            with open(os.path.join(local, "blob.bin"), "rb") as f:
+                results[late] = (server.verbs(), done.stdout, time.monotonic() - start, f.read())
+
+        threads = [threading.Thread(target=session, args=(late,)) for late in (False, True)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for late in (False, True):
+            verbs, out, seconds, data = results[late]
+            self.assertEqual(verbs[2:], ["PORT", "RETR", "PASV", "RETR", "PWD", "QUIT"])
+            self.assertIn(self.SWITCHED, out)
+            self.assertIn("PWD\n200 ok", out)
+            self.assertEqual(data, PAYLOAD)
+            self.assertGreaterEqual(seconds, 9.9)
+            self.assertLess(seconds, 20)
+
+    def test_missing_file_does_not_switch_modes(self):
+        with ScriptedServer({"RETR": "550 No such file"}) as server:
+            out = self.run_cli(server, "passive off", "get nope", "get nope")
+        self.assertEqual(server.verbs()[2:], ["PORT", "RETR", "PORT", "RETR", "QUIT"])
+        self.assertNotIn(self.SWITCHED, out)
+        self.assertFalse(os.path.exists(os.path.join(self.local, "nope")))
+
+    def test_failed_passive_transfer_is_not_retried(self):
+        def fail(server, arg):
+            server.reply("150 Opening data connection")
+            server.open_data().close()
+            return "425 Cannot open data connection."
+
+        with ScriptedServer({"RETR": fail}) as server:
+            self.run_cli(server, "get blob.bin")
+        self.assertEqual(server.verbs()[2:], ["PASV", "RETR", "QUIT"])
+
+    def test_active_mode_ignores_other_hosts(self):
+        def retr(server, arg):
+            server.reply("150 Opening data connection")
+            other = socket.create_connection(server.port_target, 5, source_address=("127.0.0.2", 0))
+            with other:
+                other.settimeout(5)
+                self.assertEqual(other.recv(1), b"")  # closed by the client
+            with server.open_data() as data:
+                data.sendall(PAYLOAD)
+            return "226 Done"
+
+        try:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.2", 0))
+        except OSError:
+            self.skipTest("127.0.0.2 is not a local address here")
+        with ScriptedServer({"RETR": retr}) as server:
+            out = self.run_cli(server, "passive off", "get blob.bin")
+        self.assertIn("not from the server", out)
+        self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+
+    # Transfer errors
+
+    def test_broken_download_is_reported(self):
+        def retr(server, arg):
+            server.reply("150 Opening data connection")
+            data = server.open_data()
+            data.sendall(PAYLOAD[:1000])
+            time.sleep(0.3)  # let the client read it before the reset
+            reset(data)
+            return "226 Done"  # wrong: the client saw the connection break
+
+        with ScriptedServer({"RETR": retr}) as server:
+            out = self.run_cli(server, "get blob.bin", "pwd")
+        self.assertIn("Error: data connection failed", out)
+        self.assertNotIn("OK.", out)
+        self.assertIn("PWD\n200 ok", out)
+        self.assertEqual(server.verbs()[2:], ["PASV", "RETR", "PWD", "QUIT"])
+
+
+def reset(sock):
+    """Close a TCP connection with RST instead of FIN."""
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    sock.close()
 
 
 @unittest.skipUnless(shutil.which("curl"), "curl is not installed")

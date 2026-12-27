@@ -53,6 +53,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 - `cli [-u user[:password]] <host> [port]` resolves host names and, while waiting at the prompt, sends `NOOP` every `MYFTP_KEEPALIVE` seconds (default 60) for up to 30 minutes so the server's idle timeout does not end the session.
 - It is published to npm as `@lmmh202/ftp` (`npm/`): a JS wrapper that runs the prebuilt binary from the matching optional platform package and, with no arguments, logs in to the public demo. `.github/workflows/release.yml` builds and publishes on `v*` tags; versions in `npm/*/package.json` stay `0.0.0` in git and are set from the tag.
 - Passive mode is the default. The client connects to the peer address of the control connection rather than the IP in the `PASV` reply (for NAT and Docker).
+- `runDataFtpCmd` (`transfer.c`) runs a transfer. In active mode it listens, sends the transfer command and only then accepts (`acceptDataConn`), watching the listener and the control socket for up to 10 seconds. If no data moved, it switches the session to passive mode and retries once. Both modes meet after the `1xx` reply with a connected data socket.
 
 ### Tests
 

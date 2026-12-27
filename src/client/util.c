@@ -9,6 +9,17 @@ void writeError(const char *msg) {
     }
 }
 
+/** Write "Error: <msg>: <errno text>" to stderr. */
+void writeErrno(const char *msg) {
+    const char *reason = strerror(errno);
+
+    writeError("Error: ");
+    writeError(msg);
+    writeError(": ");
+    writeError(reason);
+    writeError("\n");
+}
+
 /** Write a string to stdout. */
 void writeStr(const char *msg) {
     if (write(STDOUT_FILENO, msg, strlen(msg)) < 0) {

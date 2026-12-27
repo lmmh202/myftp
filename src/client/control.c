@@ -6,6 +6,7 @@ int gSockfd = -1;                    // control connection to server
 char gTransferType = 'I';            // 'I' binary, 'A' ascii
 int gPassive = 1;                    // 1 PASV, 0 PORT data channel
 char gLastReply[BUF_SIZE];           // most recent control reply line
+int gAbandonedXfer = 0;              // 1 while the replies of a given-up transfer may still come
 volatile sig_atomic_t gSigint = 0;   // set by SIGINT handler
 
 /** Read one line from fd, keeping at most cap - 1 bytes and dropping the rest of a longer line. */
