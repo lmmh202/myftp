@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -171,6 +172,15 @@ class ViewerTests(ViewerMixin, unittest.TestCase):
         self.assertFalse(data["active"])
         self.assertEqual(data["expiresAt"], 1_800_000_600)
         self.assertEqual(len(data["entries"]), 4)
+
+    def test_sigterm_stops_the_viewer(self):
+        # Exit status 0 rather than -SIGTERM proves the handler, which PID 1 in a container needs.
+        with socket.create_connection((HOST, self.web_port), 5) as stalled:
+            stalled.sendall(b"GET / HTTP/1.1\r\n")  # an unfinished request must not hold it up
+            self.get("/")
+            self.viewer.terminate()
+            self.assertEqual(self.viewer.wait(5), 0)
+        self.assertNotIn("Traceback", self.read_viewer_log())
 
     def test_access_log_has_no_token(self):
         self.get(f"/s/{TOKEN}/files")

@@ -8,6 +8,7 @@ uploaded content as anything but plain text or an attachment.
 import json
 import os
 import re
+import signal
 import socketserver
 import stat
 import sys
@@ -194,6 +195,8 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
+    # As PID 1 in a container, a process ignores SIGTERM unless it installs a handler.
+    signal.signal(signal.SIGTERM, lambda signo, frame: sys.exit(0))
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080  # 0 lets the OS choose
     server = Server(("0.0.0.0", port), Handler)
     sys.stderr.write(f"myftp-web listening on :{server.server_address[1]}, sandboxes in {SESSIONS}\n")
