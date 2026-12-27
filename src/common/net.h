@@ -1,0 +1,17 @@
+#ifndef MYFTP_NET_H
+#define MYFTP_NET_H
+
+#include <stddef.h>
+#include <sys/types.h>
+
+// All bytes of a control or data connection go through these functions, which
+// find out from the descriptor how to send them. Use them only for sockets.
+
+long long monotonicMs(void);
+ssize_t netRead(int fd, void *buf, size_t len);
+ssize_t netReadWithin(int fd, void *buf, size_t len, long long timeoutMs);
+int netWriteFull(int fd, const void *buf, size_t len);
+int netPending(int fd);
+int netClose(int fd, int clean);
+
+#endif // MYFTP_NET_H

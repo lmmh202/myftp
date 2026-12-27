@@ -18,7 +18,7 @@ static int listFlush(void) {
     size_t len = sOut.len;
 
     sOut.len = 0;
-    return len == 0 ? 0 : writeFull(gSession.dataConnfd, sOut.buf, len);
+    return len == 0 ? 0 : netWriteFull(gSession.dataConnfd, sOut.buf, len);
 }
 
 /** Queue one listing line, ending it with CRLF and masking control bytes in it. */
@@ -281,7 +281,11 @@ int execDirListXfer(int connfd, char *arg, int isList) {
         rc = listLine(longFmt ? buf : name) < 0 ? -1 : listFlush();
     }
 
-    closeDataConn();
+    if (rc == 0) {
+        rc = finishDataConn();
+    } else {
+        closeDataConn();
+    }
     return sendReply(connfd, rc < 0 ? 550 : 226,
                      rc < 0 ? "Failed transmission." : "Complete transmission.");
 }

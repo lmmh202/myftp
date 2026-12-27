@@ -22,6 +22,7 @@
 #include <sys/time.h>
 #include "addr.h"
 #include "io.h"
+#include "net.h"
 #include "sha256.h"
 
 #define BUF_SIZE 4096
@@ -138,6 +139,7 @@ void maskControl(char *s);
 
 // datachan.c
 void closeDataConn(void);
+int finishDataConn(void);
 int dataChannelReady(void);
 int attachDataConn(void);
 void setDataTimeout(int fd);

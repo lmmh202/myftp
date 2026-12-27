@@ -2,16 +2,24 @@
 
 #include "session.h"
 
-/** Close the data connection and passive listener. */
+/** Close the data connection and passive listener. Without finishDataConn, a transfer counts as cut off. */
 void closeDataConn(void) {
     if (gSession.dataConnfd >= 0) {
-        close(gSession.dataConnfd);
+        netClose(gSession.dataConnfd, 0);
         gSession.dataConnfd = -1;
     }
     if (gSession.pasvListenfd >= 0) {
         close(gSession.pasvListenfd);
         gSession.pasvListenfd = -1;
     }
+}
+
+/** End a complete transfer. Returns -1 if the client could not be told that it is complete. */
+int finishDataConn(void) {
+    int rc = netClose(gSession.dataConnfd, 1);
+
+    gSession.dataConnfd = -1;
+    return rc;
 }
 
 /** A transfer may start once PORT connected or PASV/EPSV is listening. */

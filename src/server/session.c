@@ -200,14 +200,6 @@ int dispatchFtpCmd(int connfd, char *cmd, char *arg) {
     return rc;
 }
 
-/** Milliseconds on a clock that never jumps. */
-static long long monotonicMs(void) {
-    struct timespec now;
-
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
 /** Milliseconds left to log in; negative once it is too late, and never after login. */
 static long long loginTimeLeft(void) {
     return gSession.loggedIn ? LLONG_MAX : gSession.loginDeadline - monotonicMs();
@@ -226,26 +218,21 @@ static void setSendTimeout(int fd, int seconds) {
  * On timeout, reply 421 and return 0 as if the client had disconnected.
  */
 static int readCommand(int connfd, char *buf, size_t len) {
-    struct pollfd pfd;
-    int timeoutMs = envPositive("MYFTP_IDLE_TIMEOUT", DEFAULT_IDLE_TIMEOUT_S) * 1000;
+    long long timeoutMs = envPositive("MYFTP_IDLE_TIMEOUT", DEFAULT_IDLE_TIMEOUT_S) * 1000LL;
     const char *why = "Idle timeout, closing control connection.";
     long long left = loginTimeLeft();
-    int n = 0;
+    ssize_t n;
 
     if (left < timeoutMs) {
-        timeoutMs = left > 0 ? (int)left : 0;
+        timeoutMs = left;
         why = "Login timeout, closing control connection.";
     }
-    pfd.fd = connfd;
-    pfd.events = POLLIN;
-    // Past the deadline there is no poll, which would find the input of a busy client.
-    while (timeoutMs > 0 && (n = poll(&pfd, 1, timeoutMs)) < 0 && errno == EINTR) {
-    }
-    if (n == 0) {
+    n = netReadWithin(connfd, buf, len, timeoutMs);
+    if (n < 0 && errno == ETIMEDOUT) {
         sendReply(connfd, 421, why);
         return 0;
     }
-    return (int)read(connfd, buf, len);
+    return (int)n;
 }
 
 /** Answer a line that is not run. Like any other command, it clears the REST offset. */
@@ -331,7 +318,7 @@ void processClientSession(int connfd, const struct sockaddr_storage *peer) {
     if (checkClientAccess(peer) == 0) {
         sendReply(connfd, 431, "This client can't access. Close the session.");
         logClient("", "LOG_FAIL");
-        close(connfd);
+        netClose(connfd, 1);
         gSession.connfd = -1;
         return;
     }
@@ -375,6 +362,6 @@ void processClientSession(int connfd, const struct sockaddr_storage *peer) {
     }
 
     closeDataConn();
-    close(connfd);
+    netClose(connfd, 1);
     gSession.connfd = -1;
 }

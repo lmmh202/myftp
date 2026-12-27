@@ -295,7 +295,7 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
             const char *token = sandboxToken();
             if (web != NULL && web[0] != '\0' && token != NULL) {
                 snprintf(msg, sizeof(msg), "230-Watch your files live: %s/s/%s\r\n", web, token);
-                writeFull(connfd, msg, strlen(msg));
+                netWriteFull(connfd, msg, strlen(msg));
             }
             snprintf(msg, sizeof(msg), "User %s logged in.", gSession.clientUser);
             sendReply(connfd, 230, msg);

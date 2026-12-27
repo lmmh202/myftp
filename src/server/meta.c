@@ -45,7 +45,7 @@ int execFeat(int connfd) {
         "211-Features:\r\n EPRT\r\n EPSV\r\n PASV\r\n MDTM\r\n REST STREAM\r\n"
         " SIZE\r\n211 End\r\n";
 
-    return writeFull(connfd, feat, sizeof(feat) - 1);
+    return netWriteFull(connfd, feat, sizeof(feat) - 1);
 }
 
 /** Set the transfer type from a TYPE command. */

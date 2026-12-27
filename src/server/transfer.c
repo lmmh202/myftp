@@ -24,7 +24,7 @@ int execRest(int connfd, const char *arg) {
 
 /** Write one byte to the data connection and count it. */
 static int xferWriteByte(int datafd, unsigned char b, size_t *total) {
-    if (writeFull(datafd, &b, 1) < 0) {
+    if (netWriteFull(datafd, &b, 1) < 0) {
         return -1;
     }
     (*total)++;
@@ -110,7 +110,7 @@ int execRetr(int connfd, char *fileName) {
 
     while ((n = read(fd, readBuf, sizeof(readBuf))) > 0) {
         if (gSession.transferType == 'I') {
-            if (writeFull(gSession.dataConnfd, readBuf, (size_t)n) < 0) {
+            if (netWriteFull(gSession.dataConnfd, readBuf, (size_t)n) < 0) {
                 close(fd);
                 closeDataConn();
                 return sendReply(connfd, 550, "Failed transmission.");
@@ -180,7 +180,9 @@ int execRetr(int connfd, char *fileName) {
     }
 
     close(fd);
-    closeDataConn();
+    if (finishDataConn() < 0) {
+        return sendReply(connfd, 550, "Failed transmission.");
+    }
 
     return sendReplyLogged(connfd, 226, "Complete transmission.", total);
 }
@@ -269,7 +271,7 @@ int execStor(int connfd, char *fileName, int append) {
     pendingCr = 0;
     rc = 0;
 
-    while (rc == 0 && (n = read(gSession.dataConnfd, readBuf, sizeof(readBuf))) > 0) {
+    while (rc == 0 && (n = netRead(gSession.dataConnfd, readBuf, sizeof(readBuf))) > 0) {
         if (gSession.transferType == 'I') {
             rc = storeWrite(fd, readBuf, (size_t)n, &total, &left);
             continue;
@@ -305,10 +307,14 @@ int execStor(int connfd, char *fileName, int append) {
 
     if (rc == STORE_QUOTA) {
         // Drain the rest so the client finishes sending and reads the reply.
-        while (read(gSession.dataConnfd, readBuf, sizeof(readBuf)) > 0) {
+        while (netRead(gSession.dataConnfd, readBuf, sizeof(readBuf)) > 0) {
         }
     }
-    closeDataConn();
+    if (rc == 0) {
+        rc = finishDataConn();
+    } else {
+        closeDataConn();
+    }
 
     if (rc == STORE_QUOTA) {
         return sendReply(connfd, 552, "Exceeded storage allocation.");
