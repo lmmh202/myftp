@@ -417,10 +417,12 @@ class SandboxTests(FtpTestCase):
     def test_stale_sandboxes_are_removed_at_start(self):
         stale = os.path.join(self.tmp, "sessions", "session-stale")
         os.mkdir(stale)
+        open(stale + ".ended", "w").close()
         self.proc.terminate()
         self.proc.wait()
         self.assertTrue(self.start_server())
         self.assertFalse(os.path.exists(stale))
+        self.assertFalse(os.path.exists(stale + ".ended"))
 
     def test_sandbox_inside_root_is_rejected(self):
         self.proc.terminate()

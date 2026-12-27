@@ -36,9 +36,11 @@ static int removeEntry(const char *path, const struct stat *st, int flag, struct
     return 0;
 }
 
-/** Delete a directory tree without following symbolic links. */
+/** Delete a directory tree or a single file without following symbolic links. */
 static void removeTree(const char *path) {
-    nftw(path, removeEntry, 16, FTW_DEPTH | FTW_PHYS);
+    if (nftw(path, removeEntry, 16, FTW_DEPTH | FTW_PHYS) < 0) {
+        unlink(path);                // macOS refuses to walk a plain file
+    }
 }
 
 /** Copy a regular file, keeping its permission bits. */
