@@ -49,6 +49,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 ### Client
 
 - `dispatchUserCmd` (`commands.c`) routes user commands to the `handle*` functions. Shared declarations and state are in `src/client/control.h`.
+- Input is read with `getline` and split by `tokenizeLine` (double quotes and backslash escapes; an unclosed quote or too many words sends nothing). Build every command that carries an argument with `formatFtpLine`, which refuses empty arguments, line breaks and overlong lines.
 - `cli [-u user[:password]] <host> [port]` resolves host names and, while waiting at the prompt, sends `NOOP` every `MYFTP_KEEPALIVE` seconds (default 60) for up to 30 minutes so the server's idle timeout does not end the session.
 - It is published to npm as `@lmmh202/ftp` (`npm/`): a JS wrapper that runs the prebuilt binary from the matching optional platform package and, with no arguments, logs in to the public demo. `.github/workflows/release.yml` builds and publishes on `v*` tags; versions in `npm/*/package.json` stay `0.0.0` in git and are set from the tag.
 - Passive mode is the default. The client connects to the peer address of the control connection rather than the IP in the `PASV` reply (for NAT and Docker).

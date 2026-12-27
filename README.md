@@ -34,6 +34,7 @@ ftp> size blob.bin
 ftp> reget blob.bin   # 로컬 파일 크기부터 이어서 다운로드
 ftp> reput blob.bin   # 서버 파일 크기부터 이어서 업로드
 ftp> passive off      # PORT 방식으로 전환
+ftp> size "my file.txt"  # 공백이 있는 이름은 따옴표로 묶거나 my\ file.txt로 입력
 ```
 
 Docker로 실행한 뒤 표준 클라이언트로 접속할 수 있습니다.

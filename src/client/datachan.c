@@ -80,7 +80,7 @@ int setupDataPort(void) {
     ipAddr = (unsigned long)localAddr.sin_addr.s_addr;
 
     hostPort = convertAddrToStr(ipAddr, (unsigned int)dataPort);
-    snprintf(portLine, sizeof(portLine), "PORT %s\n", hostPort);
+    snprintf(portLine, sizeof(portLine), "PORT %s\r\n", hostPort);
 
     snprintf(lineBuf, sizeof(lineBuf), "PORT %s\n", hostPort);
     writeStr(lineBuf);
@@ -120,7 +120,7 @@ int setupDataPassive(void) {
     const char *paren;
     int fd;
 
-    if (sendFtpLine("PASV\n") != 227) {
+    if (sendFtpLine("PASV\r\n") != 227) {
         return -1;
     }
     paren = strchr(gLastReply, '(');

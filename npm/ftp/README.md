@@ -15,6 +15,14 @@ ftp> ls
 ftp> help
 ```
 
+Put quotes around a name that contains spaces, or escape each space with a backslash. Inside quotes, write `\"` for a quote and `\\` for a backslash. A name that starts with `-` needs `./` in front.
+
+```text
+ftp> get "my file.txt"
+ftp> rename my\ file.txt "new name.txt"
+ftp> delete ./-old.txt
+```
+
 Open the link from the `230-` line to see each change within two seconds. Every login gets its own sandbox (10MB, 100 entries) that nobody else can see, deleted 10 minutes after you quit. Traffic is not encrypted, so do not upload anything private.
 
 To connect elsewhere, pass the client's own arguments: `npx @lmmh202/ftp [-u user[:password]] <host> [port]`.

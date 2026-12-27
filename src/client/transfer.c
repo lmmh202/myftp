@@ -91,7 +91,7 @@ int runDataFtpCmd(const char *ftpLine, int outFd, int inFd,
     if (offset > 0) {
         char restLine[64];
 
-        snprintf(restLine, sizeof(restLine), "REST %lld\n", (long long)offset);
+        snprintf(restLine, sizeof(restLine), "REST %lld\r\n", (long long)offset);
         if (sendFtpLine(restLine) != 350) {
             close(dataConnfd);
             return 1;

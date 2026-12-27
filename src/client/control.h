@@ -18,6 +18,7 @@
 #include "io.h"
 
 #define BUF_SIZE 1024
+#define FTP_LINE_CAP 4097            // longest command line the server takes, CRLF and NUL included
 #define DATA_BUF_SIZE 65536
 #define MAX_TOKENS 64
 #define DATA_PORT_MIN 10001
@@ -25,6 +26,10 @@
 #define DATA_PORT_TRIES 200
 #define KEEPALIVE_S 60               // NOOP interval while waiting for input
 #define KEEPALIVE_MAX_S (30 * 60)    // stop keeping an unattended session alive
+
+// tokenizeLine errors
+#define TOKEN_UNCLOSED (-1)
+#define TOKEN_TOO_MANY (-2)
 
 extern int gSockfd;
 extern char gTransferType;
@@ -41,6 +46,9 @@ int readLine(int fd, char *buf, size_t cap);
 int readReply(int fd, char *buf, size_t cap);
 int getReplyCode(const char *line);
 void printReplyLine(const char *line);
+int readReplyCode(void);
+int formatFtpLine(char *out, size_t cap, const char *verb, const char *arg);
+int startFtpLine(const char *line);
 int sendFtpLine(const char *line);
 int ftpLogin(const char *user, const char *pass);
 
@@ -86,5 +94,6 @@ int handleReput(int argc, char **argv);
 void writeError(const char *msg);
 void writeStr(const char *msg);
 void stripNewline(char *s);
+int readInput(char **line, size_t *cap);
 
 #endif // MYFTP_CONTROL_H
