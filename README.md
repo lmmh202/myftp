@@ -8,7 +8,7 @@ C와 POSIX 소켓 API만으로 작성한 FTP 서버와 클라이언트입니다.
 
 - 클라이언트마다 프로세스를 `fork`하는 동시 접속 서버
 - Active(`PORT`, `EPRT`), Passive(`PASV`, `EPSV`) 데이터 채널
-- IPv4와 IPv6 접속 (서버)
+- IPv4와 IPv6 접속
 - `REST` / `APPE` 기반 다운로드·업로드 이어받기
 - `SIZE`, `MDTM`, `FEAT`, `NOOP`, `SYST`
 - ASCII/Binary 전송, 디렉터리 조작, IP 접근 제어, 세션 로그
@@ -34,7 +34,7 @@ make
 ftp> size blob.bin
 ftp> reget blob.bin   # 로컬 파일 크기부터 이어서 다운로드
 ftp> reput blob.bin   # 서버 파일 크기부터 이어서 업로드
-ftp> passive off      # PORT 방식으로 전환, 연결에 실패하면 자동으로 Passive로 돌아감
+ftp> passive off      # Active 방식으로 전환, 연결에 실패하면 자동으로 Passive로 돌아감
 ftp> size "my file.txt"  # 공백이 있는 이름은 따옴표로 묶거나 my\ file.txt로 입력
 ```
 
@@ -175,7 +175,6 @@ make test
 - macOS와 5.19보다 오래된 Linux에는 쓸 수 있는 Landlock이 없어 경로 처리와 프로세스 제한만 적용됩니다. 이때 장악된 세션은 서버와 같은 사용자의 파일을 모두 열 수 있습니다.
 - `MYFTP_SANDBOX`를 쓰지 않으면 모든 세션이 `MYFTP_ROOT`를 함께 씁니다. Landlock이 켜져 있으면 그 안의 심볼릭 링크와 FIFO는 이름을 바꿀 수 없습니다 (`550`).
 - 서버를 root로 실행하면 세션도 root 권한을 가집니다. 막지는 않고 로그에 경고만 남깁니다.
-- 자체 클라이언트(`cli`)는 IPv4로만 접속합니다.
 - 이름에 줄바꿈이 있는 파일과 511바이트를 넘는 경로는 처리하지 않습니다.
 - 디렉터리 목록은 모든 항목을 보내지만, 16384개를 넘으면 전체가 아니라 16384개씩 나누어 정렬합니다. 이름에 든 제어 문자는 `?`로 표시합니다.
 - 서버는 같은 IPv4 주소(NAT) 뒤의 사용자들을 구분할 수 없으므로, 이들은 접속 한도를 함께 나눠 씁니다. 여러 네트워크에서 동시에 접속하면 서버를 가득 채울 수 있고, 로그인한 세션은 명령을 계속 보내는 한 끊기지 않습니다.

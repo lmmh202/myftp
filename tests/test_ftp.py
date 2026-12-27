@@ -48,6 +48,51 @@ def can_bind(host):
 HAS_IPV6 = can_bind(HOST6)
 
 
+def localhost_addresses():
+    """The addresses of localhost, in the order a client tries them."""
+    return [a[4][0] for a in socket.getaddrinfo("localhost", 21, type=socket.SOCK_STREAM)]
+
+
+def link_local_address():
+    """An fe80:: address of this machine with its scope, or None."""
+    try:
+        with open("/proc/net/if_inet6") as f:
+            for address, *_, name in map(str.split, f):
+                if address.startswith("fe80"):
+                    return socket.inet_ntop(socket.AF_INET6, bytes.fromhex(address)) + "%" + name
+    except OSError:
+        return "fe80::1%lo0" if sys.platform == "darwin" else None
+    return None
+
+
+class StalledListener:
+    """A port on which new connections are neither accepted nor refused, because its backlog is full."""
+
+    def __init__(self, host, port=0):
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        self.sockets = [socket.create_server((host, port), family=family, backlog=1)]
+        self.port = self.sockets[0].getsockname()[1]
+        for _ in range(20):
+            s = socket.socket(family)
+            self.sockets.append(s)
+            s.setblocking(False)
+            s.connect_ex((host, self.port))
+            if not select.select([], [s], [], 0.5)[1]:
+                return
+        self.close()
+        raise RuntimeError("the backlog never filled up")
+
+    def close(self):
+        for s in self.sockets:
+            s.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
 def child_pids(pid):
     """Return the PIDs of a process's children (the live sessions of a server)."""
     if not os.path.isdir("/proc/self"):
@@ -1996,16 +2041,42 @@ class ListingTests(FtpTestCase):
 
 
 class BundledClientTests(FtpTestCase):
-    def run_cli(self, *commands):
+    def run_cli(self, *commands, host=HOST):
         script = "\n".join([USER, PASSWORD, *commands, "quit", ""])
         done = subprocess.run(
-            [CLI, HOST, str(self.port)], input=script, cwd=self.local,
+            [CLI, host, str(self.port)], input=script, cwd=self.local,
             capture_output=True, text=True, errors="replace", timeout=30)
         return done.stdout + done.stderr
 
     def local_bytes(self, name):
         with open(os.path.join(self.local, name), "rb") as f:
             return f.read()
+
+    def transfer_over(self, host, address):
+        """Transfer in both modes through host, whose address is the given IPv6 address."""
+        with open(os.path.join(self.local, "up.bin"), "wb") as f:
+            f.write(PAYLOAD)
+        for mode, setup in ("on", "EPSV\n229 "), ("off", f"EPRT |2|{address}|"):
+            with self.subTest(host=host, passive=mode):
+                out = self.run_cli(f"passive {mode}", "ls", "get blob.bin", "put up.bin", host=host)
+                self.assertEqual(out.count(setup), 3, out)
+                self.assertEqual(out.count("226 "), 3, out)
+                self.assertNotIn("Switching to passive mode", out)
+                self.assertNotIn("Error", out)
+                self.assertEqual(self.local_bytes("blob.bin"), PAYLOAD)
+                self.assertEqual(self.read("up.bin"), PAYLOAD)
+            os.unlink(os.path.join(self.local, "blob.bin"))
+            os.unlink(self.path("up.bin"))
+
+    @unittest.skipUnless(HAS_IPV6, "needs ::1")
+    def test_ipv6(self):
+        self.transfer_over(HOST6, HOST6)
+
+    def test_link_local_address(self):
+        host = link_local_address()
+        if not HAS_IPV6 or host is None:
+            self.skipTest("this machine has no link-local address")
+        self.transfer_over(host, host.partition("%")[0])
 
     def test_host_name_and_login_option(self):
         done = subprocess.run(
@@ -2175,7 +2246,7 @@ class ScriptedServer:
 
     replies maps a verb to a reply, or to a function of (server, argument bytes) that
     returns one; a list gives successive replies, repeating the last. Without an entry,
-    PASV and PORT set up a data channel and the other verbs get a plausible success.
+    PASV, EPSV, PORT and EPRT set up a data channel and the other verbs get a plausible success.
     """
 
     DEFAULTS = {
@@ -2183,15 +2254,20 @@ class ScriptedServer:
         "TYPE": "201 Type set", "RNFR": "350 Ready", "REST": "350 Restarting", "SIZE": "213 1",
     }
 
-    def __init__(self, replies=None):
+    def __init__(self, replies=None, host=HOST):
+        self.host = host
         self.replies = {k: list(v) if isinstance(v, list) else [v] for k, v in (replies or {}).items()}
         self.received = []       # complete lines as sent, with their line endings
         self.uploaded = None
-        self.port_target = None  # from PORT, until a transfer connects to it
+        self.port_target = None  # from PORT or EPRT, until a transfer connects to it
         self.pasv = None
 
+    def listen(self):
+        family = socket.AF_INET6 if ":" in self.host else socket.AF_INET
+        return socket.create_server((self.host, 0), family=family)
+
     def __enter__(self):
-        self.listener = socket.create_server((HOST, 0))
+        self.listener = self.listen()
         self.port = self.listener.getsockname()[1]
         self.thread = threading.Thread(target=self.serve, daemon=True)
         self.thread.start()
@@ -2235,9 +2311,18 @@ class ScriptedServer:
                     return
 
     def do_PASV(self, arg):
-        self.pasv = socket.create_server((HOST, 0))
+        self.pasv = self.listen()
         hi, lo = divmod(self.pasv.getsockname()[1], 256)
         return f"227 Entering Passive Mode (127,0,0,1,{hi},{lo})."
+
+    def do_EPSV(self, arg):
+        self.pasv = self.listen()
+        return f"229 Entering Extended Passive Mode (|||{self.pasv.getsockname()[1]}|)."
+
+    def do_EPRT(self, arg):
+        _, _, address, port, _ = arg.decode().split("|")
+        self.port_target = (address, int(port))
+        return "200 EPRT ok"
 
     def do_PORT(self, arg):
         f = [int(x) for x in arg.split(b",")]
@@ -2278,10 +2363,11 @@ class ScriptedClientTests(unittest.TestCase):
         self.local = tempfile.mkdtemp(prefix="myftp-cli-")
         self.addCleanup(shutil.rmtree, self.local, True)
 
-    def run_cli(self, server, *commands, login=(USER, PASSWORD), args=(), quit=True):
+    def run_cli(self, server, *commands, login=(USER, PASSWORD), args=(), quit=True,
+                host=None):
         script = "\n".join([*login, *commands, *(["quit"] if quit else []), ""])
         done = subprocess.run(
-            [CLI, *args, HOST, str(server.port)], input=script.encode(), cwd=self.local,
+            [CLI, *args, host or server.host, str(server.port)], input=script.encode(), cwd=self.local,
             capture_output=True, timeout=40)
         self.returncode = done.returncode
         out = (done.stdout + done.stderr).decode("utf-8", "replace")
@@ -2413,6 +2499,150 @@ class ScriptedClientTests(unittest.TestCase):
         self.assertNotEqual(self.returncode, 0)
         self.assertEqual(server.verbs(), ["USER", "PASS"])
 
+    # Addresses
+
+    def test_localhost_with_a_server_on_one_family(self):
+        for host in localhost_addresses():
+            with self.subTest(host=host), ScriptedServer(host=host) as server:
+                out = self.run_cli(server, "get blob.bin", host="localhost")
+                self.assertEqual(self.returncode, 0, out)
+                self.assertEqual(server.verbs()[2:], ["EPSV" if ":" in host else "PASV", "RETR", "QUIT"])
+                self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+
+    def test_every_failed_address_is_reported(self):
+        done = subprocess.run([CLI, "localhost", str(free_port())], input="",
+                              capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Cannot connect to localhost", done.stderr)
+        for address in localhost_addresses():
+            self.assertIn(f"  {address}: Connection refused\n", done.stderr)
+
+    def test_silent_address_gives_way_to_the_next(self):
+        first, *others = localhost_addresses()
+        if not others:
+            self.skipTest("localhost has one address")
+        with ScriptedServer(host=others[0]) as server, StalledListener(first, server.port):
+            start = time.monotonic()
+            self.run_cli(server, "pwd", host="localhost")
+            seconds = time.monotonic() - start
+        self.assertEqual(server.verbs(), ["USER", "PASS", "PWD", "QUIT"])
+        self.assertGreaterEqual(seconds, 4.9)
+        self.assertLess(seconds, 10)
+
+    def start_cli(self, *args):
+        cli = subprocess.Popen(
+            [CLI, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            cwd=self.local,  # SIGINT may be ignored here, which a child would inherit
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        self.addCleanup(cli.stdout.close)
+        self.addCleanup(cli.stdin.close)
+        self.addCleanup(cli.wait)
+        self.addCleanup(cli.kill)
+        return cli
+
+    def test_interrupt_ends_a_connection_attempt(self):
+        with StalledListener(HOST) as silent:
+            cli = self.start_cli(HOST, str(silent.port))
+            time.sleep(1)
+            self.assertIsNone(cli.poll())
+            cli.send_signal(signal.SIGINT)
+            cli.wait(3)
+
+    def test_interrupt_ends_a_passive_connection_attempt(self):
+        with StalledListener(HOST) as silent:
+            hi, lo = divmod(silent.port, 256)
+            with ScriptedServer({"PASV": f"227 Passive (127,0,0,1,{hi},{lo})."}) as server:
+                cli = self.start_cli("-u", f"{USER}:{PASSWORD}", HOST, str(server.port))
+                cli.stdin.write(b"ls\n")
+                cli.stdin.flush()
+                deadline = time.monotonic() + 10
+                while "PASV" not in server.verbs() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                time.sleep(0.5)
+                self.assertIsNone(cli.poll())
+                cli.send_signal(signal.SIGINT)
+                cli.wait(4)
+            self.assertEqual(server.verbs()[2:], ["PASV", "QUIT"])
+
+    # Passive mode
+
+    def test_unanswered_passive_connection_times_out(self):
+        # Both families at once, because each costs up to 10 seconds.
+        results = {}
+
+        def session(host):
+            with StalledListener(host) as silent:
+                hi, lo = divmod(silent.port, 256)
+                with ScriptedServer({"PASV": f"227 Passive (127,0,0,1,{hi},{lo}).",
+                                     "EPSV": f"229 Passive (|||{silent.port}|)"}, host) as server:
+                    start = time.monotonic()
+                    done = subprocess.run(
+                        [CLI, "-u", f"{USER}:{PASSWORD}", host, str(server.port)], cwd=self.local,
+                        input="ls\npwd\nquit\n", capture_output=True, text=True, timeout=40)
+                    results[host] = (server, done, time.monotonic() - start)
+
+        hosts = [HOST, HOST6] if HAS_IPV6 else [HOST]
+        threads = [threading.Thread(target=session, args=(host,)) for host in hosts]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for host in hosts:
+            server, done, seconds = results[host]
+            self.assertEqual(server.verbs()[2:], ["EPSV" if ":" in host else "PASV", "PWD", "QUIT"])
+            self.assertIn("Error: cannot open the data connection: ", done.stderr)
+            self.assertIn("timed out", done.stderr)
+            # The macOS kernel gives up on a loopback connection by itself after about 8 seconds.
+            self.assertGreaterEqual(seconds, 5 if sys.platform == "darwin" else 9.9)
+            self.assertLess(seconds, 20)
+
+    @unittest.skipUnless(HAS_IPV6, "needs ::1")
+    def test_malformed_epsv_replies_are_refused(self):
+        # A client that accepts one of these connects to the open port and sends NLST.
+        with socket.create_server((HOST6, 0), family=socket.AF_INET6) as open_port:
+            port = open_port.getsockname()[1]
+            bad = [f"229 {text}" for text in (
+                f"port {port}", "()", "(", "(|||", "(||||)", "(|||0|)", "(|||-1|)", "(|||65536|)",
+                f"(|||{port + 65536}|)", f"(|||{port + 2**32}|)", f"(|||{port})", f"(|||{port}|",
+                f"(|||{port}!)", f"(||!{port}|)", f"(|!|{port}|)", f"(|2|::1|{port}|)",
+                f"(||| {port}|)", f"(|||+{port}|)", f"(   {port} )", f"(111{port}1)", f"(|||{port}||)",
+                "(" + "|" * 2000)]
+
+            def other_delimiter(server, arg):
+                return server.do_EPSV(arg).replace("|", "!")
+
+            with ScriptedServer({"EPSV": [*bad, other_delimiter]}, HOST6) as server:
+                out = self.run_cli(server, *["ls"] * len(bad), "get blob.bin")
+        self.assertEqual(server.verbs()[2:], ["EPSV"] * (len(bad) + 1) + ["RETR", "QUIT"])
+        self.assertEqual(out.count("announced no usable data port"), len(bad))
+        self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+
+    @unittest.skipUnless(HAS_IPV6, "needs ::1")
+    def test_server_without_epsv(self):
+        for reply in "500 Unknown command", "502 Not implemented", "227 Passive (127,0,0,1,200,1)":
+            with self.subTest(reply=reply), ScriptedServer({"EPSV": reply}, HOST6) as server:
+                out = self.run_cli(server, "ls", "passive off", "get blob.bin", "pwd")
+                self.assertIn("the server refused EPSV", out)
+                self.assertEqual(server.verbs()[2:], ["EPSV", "EPRT", "RETR", "PWD", "QUIT"])
+                self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+
+    @unittest.skipUnless(HAS_IPV6, "needs ::1")
+    def test_refused_eprt_falls_back_to_epsv(self):
+        for reply in "500 Illegal EPRT command", "502 Not implemented", "522 Use (1)":
+            with self.subTest(reply=reply), ScriptedServer({"EPRT": reply}, HOST6) as server:
+                out = self.run_cli(server, "passive off", "get blob.bin", "get blob.bin")
+                self.assertEqual(server.verbs()[2:], ["EPRT", "EPSV", "RETR", "EPSV", "RETR", "QUIT"])
+                self.assertEqual(out.count(self.SWITCHED), 1)
+                self.assertEqual(self.read_local("blob.bin"), PAYLOAD)
+
+    @unittest.skipUnless(HAS_IPV6, "needs ::1")
+    def test_server_without_eprt_and_epsv(self):
+        with ScriptedServer({"EPRT": "502 No", "EPSV": "502 No"}, HOST6) as server:
+            out = self.run_cli(server, "passive off", "ls", "pwd")
+        self.assertEqual(server.verbs()[2:], ["EPRT", "EPSV", "PWD", "QUIT"])
+        self.assertIn("the server refused EPSV", out)
+        self.assertIn("PWD\n200 ok", out)
+
     # Active mode
 
     def test_active_server_that_connects_after_the_command(self):
@@ -2489,32 +2719,36 @@ class ScriptedClientTests(unittest.TestCase):
             server.port_target = None
             server.reply("150 Opening data connection")  # and never connects
 
-        # Both servers at once, because each costs the full 10 second wait.
+        # All servers at once, because each costs the full 10 second wait.
         results = {}
 
-        def session(late):
-            local = os.path.join(self.local, str(late))
+        def session(host, late):
+            local = os.path.join(self.local, f"{host}-{late}")
             os.mkdir(local)
             replies = {"RETR": self.failing_in_active_mode("RETR", fail)}
             if late:
                 replies["PASV"] = lambda s, a: (s.reply("425 Too late."), s.do_PASV(a))[1]
-            with ScriptedServer(replies) as server:
+                replies["EPSV"] = lambda s, a: (s.reply("425 Too late."), s.do_EPSV(a))[1]
+            with ScriptedServer(replies, host) as server:
                 start = time.monotonic()
                 done = subprocess.run(
-                    [CLI, "-u", "demo:demo123", HOST, str(server.port)], cwd=local,
+                    [CLI, "-u", "demo:demo123", host, str(server.port)], cwd=local,
                     input="passive off\nget blob.bin\npwd\nquit\n", capture_output=True,
                     text=True, timeout=40)
             with open(os.path.join(local, "blob.bin"), "rb") as f:
-                results[late] = (server.verbs(), done.stdout, time.monotonic() - start, f.read())
+                results[host, late] = (server.verbs(), done.stdout, time.monotonic() - start, f.read())
 
-        threads = [threading.Thread(target=session, args=(late,)) for late in (False, True)]
+        cases = [(host, late) for host in ([HOST, HOST6] if HAS_IPV6 else [HOST])
+                 for late in (False, True)]
+        threads = [threading.Thread(target=session, args=case) for case in cases]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        for late in (False, True):
-            verbs, out, seconds, data = results[late]
-            self.assertEqual(verbs[2:], ["PORT", "RETR", "PASV", "RETR", "PWD", "QUIT"])
+        for case in cases:
+            verbs, out, seconds, data = results[case]
+            active, passive = ("EPRT", "EPSV") if case[0] == HOST6 else ("PORT", "PASV")
+            self.assertEqual(verbs[2:], [active, "RETR", passive, "RETR", "PWD", "QUIT"])
             self.assertIn(self.SWITCHED, out)
             self.assertIn("PWD\n200 ok", out)
             self.assertEqual(data, PAYLOAD)

@@ -291,7 +291,7 @@ static int handleFileQuery(int argc, char **argv, const char *verb) {
     return (sendFtpLine(line) == 213) ? 0 : 1;
 }
 
-/** passive [on|off]: choose PASV or PORT; no argument toggles. */
+/** passive [on|off]: choose the data channel mode; no argument toggles. */
 int handlePassive(int argc, char **argv) {
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "on") != 0 &&
                      strcmp(argv[1], "off") != 0)) {
