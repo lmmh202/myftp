@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
 
     initLogPath();
     if (initSandboxes() < 0) {
-        writeStrFd(STDERR_FILENO, "MYFTP_SANDBOX error: cannot create it, or it is inside MYFTP_ROOT\n");
+        writeStrFd(STDERR_FILENO, "MYFTP_SANDBOX error: cannot create it, its path is too long, or it is inside MYFTP_ROOT\n");
         close(gListenfd);
         return 1;
     }

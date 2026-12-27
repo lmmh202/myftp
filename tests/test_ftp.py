@@ -431,6 +431,20 @@ class SandboxTests(FtpTestCase):
                               capture_output=True, timeout=5)
         self.assertNotEqual(proc.returncode, 0)
 
+    def test_relative_paths_work(self):
+        self.proc.terminate()
+        self.proc.wait()
+        os.symlink(self.data, os.path.join(self.conf, "template"))
+        os.symlink(os.path.join(self.tmp, "sessions"), os.path.join(self.conf, "boxes"))
+        self.extra_env = dict(self.extra_env, MYFTP_SANDBOX="boxes", MYFTP_ROOT="template")
+        self.assertTrue(self.start_server())
+        ftp = self.login()
+        ftp.storbinary("STOR mine.txt", io.BytesIO(b"a"))
+        self.assertEqual(sorted(ftp.nlst()), ["blob.bin", "mine.txt"])
+        self.assertFalse(os.path.exists(self.path("mine.txt")))
+        ftp.quit()
+        self.wait_for_no_sessions()
+
 
 class SandboxGraceTests(FtpTestCase):
     """Ended sandboxes stay for the web view, within a time and count limit."""

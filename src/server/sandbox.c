@@ -9,6 +9,7 @@
 #include <limits.h>
 
 #define SANDBOX_PREFIX "session-"
+#define SANDBOX_NAME_LEN (sizeof("/" SANDBOX_PREFIX) - 1 + SANDBOX_TOKEN_BYTES * 2)
 #define ENDED_SUFFIX ".ended"        // marker beside a sandbox whose session has ended
 
 struct endedBox {                    // one ended sandbox found by sweepSandboxes
@@ -16,15 +17,12 @@ struct endedBox {                    // one ended sandbox found by sweepSandboxe
     char name[NAME_MAX + 1];
 };
 
+// Resolved MYFTP_SANDBOX, so it stays valid after a session changes directory;
+// "" when sandboxes are disabled.
+static char sParent[PATH_LEN];
+
 static off_t sUsage;                 // nftw accumulators for sandboxUsage
 static int sEntries;
-
-/** Return the sandbox parent directory from MYFTP_SANDBOX, or NULL if unset. */
-static const char *sandboxParent(void) {
-    const char *dir = getenv("MYFTP_SANDBOX");
-
-    return (dir != NULL && dir[0] != '\0') ? dir : NULL;
-}
 
 /** Remove one file system entry during a depth-first walk. */
 static int removeEntry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
@@ -108,7 +106,7 @@ static int copyTree(const char *src, const char *dst) {
  * by a crash. Returns 0 when sandboxes are disabled.
  */
 int initSandboxes(void) {
-    const char *parent = sandboxParent();
+    const char *parent = getenv("MYFTP_SANDBOX");
     const char *root = getenv("MYFTP_ROOT");
     char realParent[PATH_MAX];
     char realRoot[PATH_MAX];
@@ -117,10 +115,11 @@ int initSandboxes(void) {
     struct dirent *de;
     size_t len;
 
-    if (parent == NULL) {
+    if (parent == NULL || parent[0] == '\0') {
         return 0;
     }
-    if ((mkdir(parent, 0700) < 0 && errno != EEXIST) || realpath(parent, realParent) == NULL) {
+    if ((mkdir(parent, 0700) < 0 && errno != EEXIST) || realpath(parent, realParent) == NULL ||
+        strlen(realParent) + SANDBOX_NAME_LEN >= sizeof(sParent)) {
         return -1;
     }
     if (root != NULL && realpath(root, realRoot) != NULL) {
@@ -141,6 +140,7 @@ int initSandboxes(void) {
         }
     }
     closedir(dp);
+    strcpy(sParent, realParent);
     return 0;
 }
 
@@ -181,28 +181,25 @@ const char *sandboxToken(void) {
 
 /**
  * Create this session's sandbox from the MYFTP_ROOT template and enter it.
+ * The session must already be in MYFTP_ROOT, which may be a relative path.
  * Without MYFTP_ROOT the sandbox starts empty. Does nothing when disabled.
  */
 int enterSandbox(void) {
-    const char *parent = sandboxParent();
     const char *root = getenv("MYFTP_ROOT");
-    char realParent[PATH_MAX];
     char token[SANDBOX_TOKEN_BYTES * 2 + 1];
     char dir[PATH_LEN];
 
     gSession.sandbox[0] = '\0';
-    if (parent == NULL) {
+    if (sParent[0] == '\0') {
         return 0;
     }
-    // Absolute, so leaveSandbox still finds it after the session changes directory.
-    if (realpath(parent, realParent) == NULL ||
-        makeToken(token, sizeof(token)) < 0 ||
-        snprintf(dir, sizeof(dir), "%s/%s%s", realParent, SANDBOX_PREFIX, token) >= (int)sizeof(dir) ||
+    if (makeToken(token, sizeof(token)) < 0 ||
+        snprintf(dir, sizeof(dir), "%s/%s%s", sParent, SANDBOX_PREFIX, token) >= (int)sizeof(dir) ||
         mkdir(dir, 0700) < 0) {
         return -1;
     }
     strcpy(gSession.sandbox, dir);
-    if ((root != NULL && copyTree(root, dir) < 0) || chdir(dir) < 0) {
+    if ((root != NULL && copyTree(".", dir) < 0) || chdir(dir) < 0) {
         leaveSandbox(0);
         return -1;
     }
@@ -267,7 +264,6 @@ static int cmpEndedDesc(const void *a, const void *b) {
  * fill the disk however fast clients connect and leave.
  */
 void sweepSandboxes(void) {
-    const char *parent = sandboxParent();
     int maxEnded = envPositive("MYFTP_SANDBOX_MAX_ENDED", SANDBOX_DEFAULT_MAX_ENDED);
     time_t now = time(NULL);
     struct endedBox *boxes = NULL;
@@ -281,7 +277,7 @@ void sweepSandboxes(void) {
     char path[PATH_MAX];
     DIR *dp;
 
-    if (parent == NULL || (dp = opendir(parent)) == NULL) {
+    if (sParent[0] == '\0' || (dp = opendir(sParent)) == NULL) {
         return;
     }
     while ((de = readdir(dp)) != NULL) {
@@ -289,7 +285,7 @@ void sweepSandboxes(void) {
         if (strncmp(de->d_name, SANDBOX_PREFIX, strlen(SANDBOX_PREFIX)) != 0 ||
             len <= strlen(ENDED_SUFFIX) || len >= sizeof(boxes->name) ||
             strcmp(de->d_name + len - strlen(ENDED_SUFFIX), ENDED_SUFFIX) != 0 ||
-            snprintf(path, sizeof(path), "%s/%s", parent, de->d_name) >= (int)sizeof(path) ||
+            snprintf(path, sizeof(path), "%s/%s", sParent, de->d_name) >= (int)sizeof(path) ||
             stat(path, &st) < 0) {
             continue;
         }
@@ -307,13 +303,15 @@ void sweepSandboxes(void) {
     }
     closedir(dp);
 
-    qsort(boxes, count, sizeof(*boxes), cmpEndedDesc);
+    if (count > 1) {                 // boxes is NULL when nothing was found
+        qsort(boxes, count, sizeof(*boxes), cmpEndedDesc);
+    }
     for (i = 0; i < count; i++) {
         if (now - boxes[i].ended < sandboxGrace() && i < (size_t)maxEnded) {
             continue;
         }
         // The sandbox first, so the viewer never sees one without its marker.
-        if (snprintf(path, sizeof(path), "%s/%s", parent, boxes[i].name) < (int)sizeof(path)) {
+        if (snprintf(path, sizeof(path), "%s/%s", sParent, boxes[i].name) < (int)sizeof(path)) {
             removeTree(path);
             strcat(path, ENDED_SUFFIX);
             unlink(path);
