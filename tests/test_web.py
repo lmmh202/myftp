@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from test_ftp import HOST, PAYLOAD, ROOT, FtpTestCase
+from test_ftp import HOST, PAYLOAD, ROOT, FtpTestCase, child_pids
 
 VIEWER = os.path.join(ROOT, "web", "viewer.py")
 TOKEN = "0123456789abcdef0123456789abcdef"
@@ -198,6 +199,26 @@ class LiveSessionTests(ViewerMixin, FtpTestCase):
         self.assertAlmostEqual(data["expiresAt"], time.time() + 60, delta=5)
         self.assertEqual([e["path"] for e in data["entries"]], ["blob.bin", "dir", "note.txt"])
         self.assertEqual(self.get(path + "/raw/note.txt")[2], b"hi there")
+
+    def test_killed_session_is_shown_as_ended(self):
+        ftp, path = self.login_with_link()
+        ftp.storbinary("STOR note.txt", io.BytesIO(b"hi there"))
+        self.assertTrue(json.loads(self.get(path + "/files")[2])["active"])
+        for _ in range(100):  # until the readiness probe of start_server is gone
+            pids = child_pids(self.proc.pid)
+            if len(pids) == 1:
+                break
+            time.sleep(0.05)
+        (pid,) = pids
+        os.kill(pid, signal.SIGKILL)
+        for _ in range(100):
+            data = json.loads(self.get(path + "/files")[2])
+            if not data["active"]:
+                break
+            time.sleep(0.05)
+        self.assertFalse(data["active"])
+        self.assertAlmostEqual(data["expiresAt"], time.time() + 60, delta=5)
+        self.assertEqual([e["path"] for e in data["entries"]], ["blob.bin", "note.txt"])
 
     def test_each_session_gets_its_own_link(self):
         _, first = self.login_with_link()

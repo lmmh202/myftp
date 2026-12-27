@@ -21,6 +21,8 @@ struct endedBox {                    // one ended sandbox found by sweepSandboxe
 // "" when sandboxes are disabled.
 static char sParent[PATH_LEN];
 
+static volatile char *sKeep;         // in a session: its byte in the parent's keep table
+
 static off_t sUsage;                 // nftw accumulators for sandboxUsage
 static int sEntries;
 
@@ -102,19 +104,38 @@ static int copyTree(const char *src, const char *dst) {
     return rc;
 }
 
+/** Delete every sandbox, live or ended. Returns 0 when sandboxes are disabled. */
+int clearSandboxes(void) {
+    char path[PATH_MAX];
+    DIR *dp;
+    struct dirent *de;
+
+    if (sParent[0] == '\0') {
+        return 0;
+    }
+    if ((dp = opendir(sParent)) == NULL) {
+        return -1;
+    }
+    while ((de = readdir(dp)) != NULL) {
+        if (strncmp(de->d_name, SANDBOX_PREFIX, strlen(SANDBOX_PREFIX)) == 0 &&
+            snprintf(path, sizeof(path), "%s/%s", sParent, de->d_name) < (int)sizeof(path)) {
+            removeTree(path);
+        }
+    }
+    closedir(dp);
+    return 0;
+}
+
 /**
  * Prepare MYFTP_SANDBOX at server start: create it, refuse a location inside
  * MYFTP_ROOT (the copy would include itself), and delete sessions left behind
- * by a crash. Returns 0 when sandboxes are disabled.
+ * by a parent that was killed. Returns 0 when sandboxes are disabled.
  */
 int initSandboxes(void) {
     const char *parent = getenv("MYFTP_SANDBOX");
     const char *root = getenv("MYFTP_ROOT");
     char realParent[PATH_MAX];
     char realRoot[PATH_MAX];
-    char path[PATH_MAX];
-    DIR *dp;
-    struct dirent *de;
     size_t len;
 
     if (parent == NULL || parent[0] == '\0') {
@@ -131,19 +152,8 @@ int initSandboxes(void) {
             return -1;
         }
     }
-
-    if ((dp = opendir(realParent)) == NULL) {
-        return -1;
-    }
-    while ((de = readdir(dp)) != NULL) {
-        if (strncmp(de->d_name, SANDBOX_PREFIX, strlen(SANDBOX_PREFIX)) == 0 &&
-            snprintf(path, sizeof(path), "%s/%s", realParent, de->d_name) < (int)sizeof(path)) {
-            removeTree(path);
-        }
-    }
-    closedir(dp);
     strcpy(sParent, realParent);
-    return 0;
+    return clearSandboxes();
 }
 
 /**
@@ -182,29 +192,48 @@ const char *sandboxToken(void) {
 }
 
 /**
- * Create this session's sandbox from the MYFTP_ROOT template and enter it.
- * The session must already be in MYFTP_ROOT, which may be a relative path.
- * Without MYFTP_ROOT the sandbox starts empty. Does nothing when disabled.
+ * In the parent, before fork: choose a new sandbox path. Writes "" when
+ * sandboxes are disabled.
  */
-int enterSandbox(void) {
-    const char *root = getenv("MYFTP_ROOT");
+int newSandboxPath(char *out, size_t outSz) {
     char token[SANDBOX_TOKEN_BYTES * 2 + 1];
-    char dir[PATH_LEN];
 
-    gSession.sandbox[0] = '\0';
+    out[0] = '\0';
     if (sParent[0] == '\0') {
         return 0;
     }
     if (makeToken(token, sizeof(token)) < 0 ||
-        snprintf(dir, sizeof(dir), "%s/%s%s", sParent, SANDBOX_PREFIX, token) >= (int)sizeof(dir) ||
-        mkdir(dir, 0700) < 0) {
+        snprintf(out, outSz, "%s/%s%s", sParent, SANDBOX_PREFIX, token) >= (int)outSz) {
         return -1;
     }
-    strcpy(gSession.sandbox, dir);
-    if ((root != NULL && copyTree(".", dir) < 0) || chdir(dir) < 0) {
-        leaveSandbox(0);
+    return 0;
+}
+
+/**
+ * In the session, before any client input: create the empty sandbox the parent
+ * chose. keep is the byte to set once the parent should keep it for the web view.
+ */
+int createSandbox(const char *path, volatile char *keep) {
+    snprintf(gSession.sandbox, sizeof(gSession.sandbox), "%s", path);
+    sKeep = keep;
+    return path[0] == '\0' ? 0 : mkdir(path, 0700);
+}
+
+/**
+ * At login: fill this session's sandbox from the MYFTP_ROOT template and enter
+ * it. The session must already be in MYFTP_ROOT, which may be a relative path.
+ * Without MYFTP_ROOT the sandbox starts empty. Does nothing when disabled. The
+ * parent deletes the sandbox if this fails or never finishes.
+ */
+int enterSandbox(void) {
+    if (gSession.sandbox[0] == '\0') {
+        return 0;
+    }
+    if ((getenv("MYFTP_ROOT") != NULL && copyTree(".", gSession.sandbox) < 0) ||
+        chdir(gSession.sandbox) < 0) {
         return -1;
     }
+    *sKeep = 1;
     return 0;
 }
 
@@ -217,39 +246,35 @@ static int sandboxGrace(void) {
 }
 
 /**
- * Leave this session's sandbox. With keep, and a grace period configured, it
- * stays for the web view: an ".ended" marker holds its deletion time, and
- * sweepSandboxes in the parent deletes both later. Otherwise it is deleted now.
+ * In the parent, after a session process is gone: settle its sandbox. With
+ * keep, and a grace period configured, it stays for the web view: an ".ended"
+ * marker holds its deletion time, and sweepSandboxes deletes both later.
+ * Otherwise it is deleted now.
  */
-void leaveSandbox(int keep) {
+void endSandbox(const char *path, int keep) {
     char marker[PATH_LEN + sizeof(ENDED_SUFFIX)];
     char expires[32];
-    int fd = -1;
+    int fd;
+    int rc;
 
-    if (gSession.sandbox[0] == '\0') {
+    if (path[0] == '\0') {
         return;
     }
-    if (chdir("/") == 0) {
-        if (keep && sandboxGrace() > 0) {
-            snprintf(marker, sizeof(marker), "%s%s", gSession.sandbox, ENDED_SUFFIX);
-            fd = open(marker, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        }
+    if (keep && sandboxGrace() > 0) {
+        snprintf(marker, sizeof(marker), "%s%s", path, ENDED_SUFFIX);
+        fd = open(marker, O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) {
             // The web view shows this deletion time; the sweep itself uses the marker's mtime.
             snprintf(expires, sizeof(expires), "%lld\n", (long long)time(NULL) + sandboxGrace());
-            if (writeFull(fd, expires, strlen(expires)) < 0) {
-                close(fd);
-                fd = -1;
-                unlink(marker);
-                removeTree(gSession.sandbox);
-            } else {
-                close(fd);
+            rc = writeFull(fd, expires, strlen(expires));
+            close(fd);
+            if (rc == 0) {
+                return;
             }
-        } else {
-            removeTree(gSession.sandbox);
+            unlink(marker);
         }
     }
-    gSession.sandbox[0] = '\0';
+    removeTree(path);
 }
 
 /** Order ended sandboxes newest first. */

@@ -5,6 +5,7 @@ import io
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -24,6 +25,22 @@ def free_port():
     with socket.socket() as s:
         s.bind((HOST, 0))
         return s.getsockname()[1]
+
+
+def child_pids(pid):
+    """Return the PIDs of a process's children (the live sessions of a server)."""
+    if not os.path.isdir("/proc/self"):
+        done = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True)
+        return {int(p) for p in done.stdout.split()}
+    children = set()
+    for name in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{name}/stat") as f:
+                if int(f.read().rpartition(")")[2].split()[1]) == pid:
+                    children.add(int(name))
+        except OSError:
+            pass  # that process is gone
+    return children
 
 
 def sha(data):
@@ -384,14 +401,16 @@ class SandboxTests(FtpTestCase):
         self.assertEqual(sha(self.fetch(b, "blob.bin")), sha(PAYLOAD))
         self.assertEqual(self.read("blob.bin"), PAYLOAD)
         self.assertFalse(os.path.exists(self.path("mine.txt")))
+        for _ in range(100):  # the readiness probe of start_server had a sandbox too
+            if len(self.sessions()) == 2:
+                break
+            time.sleep(0.05)
         self.assertEqual(len(self.sessions()), 2)
 
     def test_sandbox_is_deleted_at_logout(self):
         ftp = self.login()
         ftp.storbinary("STOR mine.txt", io.BytesIO(b"a"))
         ftp.quit()
-        other = self.login()
-        other.close()
         self.wait_for_no_sessions()
 
     def test_upload_over_quota_is_refused(self):
@@ -418,7 +437,7 @@ class SandboxTests(FtpTestCase):
         stale = os.path.join(self.tmp, "sessions", "session-stale")
         os.mkdir(stale)
         open(stale + ".ended", "w").close()
-        self.proc.terminate()
+        self.proc.kill()  # a clean stop would delete them already
         self.proc.wait()
         self.assertTrue(self.start_server())
         self.assertFalse(os.path.exists(stale))
@@ -476,7 +495,7 @@ class SandboxGraceTests(FtpTestCase):
     def test_sandbox_stays_after_logout(self):
         self.session_and_quit("kept.txt")
         self.wait_until(lambda: any(e.endswith(".ended") for e in self.entries()), "no marker")
-        box = [e for e in self.entries() if not e.endswith(".ended")][0]
+        box = [e for e in self.entries() if e.endswith(".ended")][0][:-len(".ended")]
         self.assertIn("kept.txt", os.listdir(os.path.join(self.tmp, "sessions", box)))
         self.nudge()
         time.sleep(0.3)
@@ -497,13 +516,155 @@ class SandboxGraceTests(FtpTestCase):
         for name in ("first.txt", "second.txt", "third.txt"):
             self.session_and_quit(name)
             time.sleep(1.1)  # distinct marker times
-        self.nudge()
-        self.wait_until(lambda: len([e for e in self.entries() if e.endswith(".ended")]) == 2,
-                        "cap not enforced")
+        self.wait_until(lambda: [e.endswith(".ended") for e in self.entries()].count(True) == 2
+                        and len(self.entries()) == 4, "cap not enforced")
         kept = [os.listdir(os.path.join(self.tmp, "sessions", e))
                 for e in self.entries() if not e.endswith(".ended")]
         self.assertNotIn(["first.txt", "hello.txt"], [sorted(k) for k in kept])
         self.assertEqual(len(kept), 2)
+
+
+class SessionEndTests(FtpTestCase):
+    """The parent settles every sandbox itself, however the session or the server ends.
+
+    None of these tests connects again after a session dies, and they give up
+    before the 30-second sweep, so only the end of the process can trigger the cleanup.
+    """
+
+    extra_env = {"MYFTP_SANDBOX": "{tmp}/sessions", "MYFTP_SANDBOX_GRACE": "60",
+                 "MYFTP_SANDBOX_MAX_ENDED": "4", "MYFTP_LOG": "{tmp}/log",
+                 # In sanitizer builds, let signals and core limits work as in plain ones.
+                 "ASAN_OPTIONS": "handle_segv=0:handle_abort=0:disable_coredump=0"}
+
+    def setUp(self):
+        super().setUp()
+        self.settle()
+
+    def entries(self):
+        return sorted(os.listdir(os.path.join(self.tmp, "sessions")))
+
+    def sessions(self):
+        return child_pids(self.proc.pid)
+
+    def log(self):
+        with open(os.path.join(self.tmp, "log")) as f:
+            return f.read()
+
+    def wait_until(self, predicate, what):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.02)
+        self.fail(f"{what}; sessions dir: {self.entries()}")
+
+    def settle(self):
+        """Wait until the readiness probe of start_server is gone."""
+        # Connections are accepted in order, so after this greeting the probe has a process.
+        with socket.create_connection((HOST, self.port), 5) as sock:
+            self.assertEqual(sock.recv(3), b"220")
+        self.wait_until(lambda: not self.sessions() and not self.entries(),
+                        "the readiness probe is still connected")
+
+    def connect(self):
+        """Open a session without logging in; return (ftp, pid, sandbox name)."""
+        pids, boxes = self.sessions(), set(self.entries())
+        ftp = ftplib.FTP(timeout=15)
+        ftp.connect(HOST, self.port)  # returns after the greeting
+        self.addCleanup(ftp.close)
+        (pid,) = self.sessions() - pids
+        (box,) = set(self.entries()) - boxes
+        return ftp, pid, box
+
+    def test_killed_session_is_marked_as_ended(self):
+        for sig in (signal.SIGKILL, signal.SIGSEGV, signal.SIGABRT):
+            with self.subTest(sig.name):
+                ftp, pid, box = self.connect()
+                ftp.login(USER, PASSWORD)
+                ftp.storbinary("STOR note.txt", io.BytesIO(b"x"))
+                os.kill(pid, sig)
+                self.wait_until(lambda: box + ".ended" in self.entries(), "no marker")
+                with open(os.path.join(self.tmp, "sessions", box + ".ended")) as f:
+                    self.assertAlmostEqual(int(f.read()), time.time() + 60, delta=5)
+                self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "sessions", box))),
+                                 ["blob.bin", "note.txt"])
+                self.assertIn(f"Session process {pid} was killed by signal {int(sig)}", self.log())
+                self.assertNotIn(box.removeprefix("session-"), self.log())
+
+    def test_cap_holds_for_killed_sessions(self):
+        opened = [self.connect() for _ in range(6)]
+        for ftp, _, _ in opened:
+            ftp.login(USER, PASSWORD)
+        for _, pid, _ in opened:
+            os.kill(pid, signal.SIGKILL)
+        self.wait_until(lambda: not self.sessions() and len(self.entries()) == 8,
+                        "cap not enforced")
+        boxes = [e for e in self.entries() if not e.endswith(".ended")]
+        self.assertEqual(self.entries(), sorted(boxes + [b + ".ended" for b in boxes]))
+        for _, _, box in opened:
+            self.assertNotIn(box.removeprefix("session-"), self.log())
+
+    def test_killed_before_login_leaves_nothing(self):
+        ftp, pid, _ = self.connect()
+        ftp.sendcmd(f"USER {USER}")
+        os.kill(pid, signal.SIGKILL)
+        self.wait_until(lambda: not self.entries(), "sandbox left behind")
+
+    def test_killed_while_copying_leaves_nothing(self):
+        size = 1 << 30
+        with open(self.path("huge.bin"), "wb") as f:
+            f.truncate(size)  # sparse: only the copy takes time and space
+        ftp, pid, box = self.connect()
+        ftp.sendcmd(f"USER {USER}")
+        copy = os.path.join(self.tmp, "sessions", box, "huge.bin")
+        ftp.putcmd(f"PASS {PASSWORD}")
+        self.wait_until(lambda: os.path.exists(copy), "copy did not start")
+        os.kill(pid, signal.SIGSTOP)
+        self.assertLess(os.path.getsize(copy), size, "the copy finished too early to test")
+        os.kill(pid, signal.SIGKILL)
+        self.wait_until(lambda: not self.entries(), "sandbox left behind")
+
+    def test_sessions_cannot_dump_core(self):
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_CORE, (soft, hard))
+        resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+        self.proc.terminate()
+        self.proc.wait()
+        self.assertTrue(self.start_server())
+        self.settle()
+        ftp, pid, box = self.connect()
+        ftp.login(USER, PASSWORD)
+        if os.path.exists(f"/proc/{pid}/limits"):
+            with open(f"/proc/{pid}/limits") as f:
+                self.assertRegex(f.read(), r"Max core file size +0 +0 ")
+        os.kill(pid, signal.SIGSEGV)
+        self.wait_until(lambda: box + ".ended" in self.entries(), "no marker")
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "sessions", box)), ["blob.bin"])
+
+    def test_stop_signals_end_everything_promptly(self):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(sig.name):
+                ended, _, box = self.connect()
+                ended.login(USER, PASSWORD)
+                ended.quit()
+                self.wait_until(lambda: box + ".ended" in self.entries(), "no marker")
+                live, _, _ = self.connect()
+                live.login(USER, PASSWORD)
+                pids = self.sessions()
+                self.proc.send_signal(sig)
+                self.assertEqual(self.proc.wait(timeout=5), 0)
+                try:
+                    self.assertEqual(live.sock.recv(1), b"")
+                except ConnectionResetError:
+                    pass
+                for pid in pids:
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(pid, 0)
+                self.assertEqual(self.entries(), [])
+                self.assertTrue(self.log().endswith("Server is terminated\n"), self.log())
+                self.assertTrue(self.start_server())
+                self.settle()
 
 
 class LimitTests(FtpTestCase):

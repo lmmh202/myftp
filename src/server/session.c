@@ -343,7 +343,6 @@ void processClientSession(int connfd, const struct sockaddr_in *cliaddr) {
     }
 
     closeDataConn();
-    leaveSandbox(1);
     close(connfd);
     gSession.connfd = -1;
 }

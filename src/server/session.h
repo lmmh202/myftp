@@ -75,8 +75,6 @@ extern struct session gSession;
 
 // main.c
 int envPositive(const char *name, int def);
-void sigchldHandler(int signo);
-void sigintHandler(int signo);
 
 // session.c
 void parseLine(char *line, char **cmd, char **arg1, char **arg2);
@@ -149,8 +147,11 @@ int resolvePath(const char *arg, int mode, char *out, size_t outSz);
 
 // sandbox.c
 int initSandboxes(void);
+int clearSandboxes(void);
+int newSandboxPath(char *out, size_t outSz);
+int createSandbox(const char *path, volatile char *keep);
 int enterSandbox(void);
-void leaveSandbox(int keep);
+void endSandbox(const char *path, int keep);
 void sweepSandboxes(void);
 off_t sandboxBytesLeft(int *entries);
 int sandboxCanCreate(void);
