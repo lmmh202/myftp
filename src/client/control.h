@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <netdb.h>
 #include <poll.h>
+#include "addr.h"
 #include "io.h"
 
 #define BUF_SIZE 1024
@@ -24,6 +25,9 @@
 #define DATA_PORT_MIN 10001
 #define DATA_PORT_MAX 60000
 #define DATA_PORT_TRIES 200
+#define CONNECT_TIMEOUT_MS 5000      // per server address, while there are more to try
+#define LAST_CONNECT_TIMEOUT_MS 10000
+#define DATA_CONNECT_TIMEOUT_MS 10000 // passive mode: connect to the server
 #define ACCEPT_TIMEOUT_MS 10000      // active mode: wait for the server to connect
 #define KEEPALIVE_S 60               // NOOP interval while waiting for input
 #define KEEPALIVE_MAX_S (30 * 60)    // stop keeping an unattended session alive
@@ -62,8 +66,7 @@ int sendFtpLine(const char *line);
 int ftpLogin(const char *user, const char *pass);
 
 // datachan.c
-char *convertAddrToStr(unsigned long ipAddr, unsigned int port);
-unsigned short pickDataPort(int listenfd, struct sockaddr_in *addr);
+unsigned short pickDataPort(int listenfd, struct sockaddr_storage *addr);
 int listenDataPort(void);
 int acceptDataConn(int listenfd, int *code);
 int setupDataPassive(void);

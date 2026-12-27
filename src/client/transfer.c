@@ -102,7 +102,6 @@ static int tryDataFtpCmd(const char *ftpLine, int outFd, int inFd,
         listenfd = listenDataPort();
     }
     if (dataConnfd < 0 && listenfd < 0) {
-        writeError("Error: data port setup failed\n");
         return XFER_NO_DATA;
     }
 

@@ -24,30 +24,48 @@ void cleanupSendQuit(void) {
     }
 }
 
-/** Resolve host (a name or an IPv4 address) and connect to it. Returns the socket or -1. */
+/**
+ * Resolve host (a name or an address of either family) and connect to the first
+ * of its addresses that answers. Returns the socket, or -1 after reporting why
+ * each address failed.
+ */
 static int connectTo(const char *host, const char *port) {
+    char msg[BUF_SIZE];
+    char ip[INET6_ADDRSTRLEN];
+    struct sockaddr_storage addr;
     struct addrinfo hints;
     struct addrinfo *res;
     struct addrinfo *ai;
+    size_t used;
     int fd = -1;
+    int rc;
+
+    snprintf(msg, sizeof(msg), "Cannot connect to %.255s port %.31s:\n", host, port);
+    used = strlen(msg);
 
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;       // the data channel code is IPv4-only
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, port, &hints, &res) != 0) {
+    if ((rc = getaddrinfo(host, port, &hints, &res)) != 0) {
+        snprintf(msg + used, sizeof(msg) - used, "  %s\n", gai_strerror(rc));
+        writeError(msg);
         return -1;
     }
-    for (ai = res; ai != NULL; ai = ai->ai_next) {
-        if ((fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol)) < 0) {
-            continue;
+    for (ai = res; ai != NULL && fd < 0; ai = ai->ai_next) {
+        memset(&addr, 0, sizeof(addr));
+        memcpy(&addr, ai->ai_addr, ai->ai_addrlen);
+        fd = connectAddr(&addr, NULL, ai->ai_next != NULL ? CONNECT_TIMEOUT_MS
+                                                          : LAST_CONNECT_TIMEOUT_MS);
+        if (fd < 0 && used < sizeof(msg)) {
+            rc = errno;
+            addrToStr(&addr, ip, sizeof(ip));
+            used += (size_t)snprintf(msg + used, sizeof(msg) - used, "  %s: %s\n", ip, strerror(rc));
         }
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
-            break;
-        }
-        close(fd);
-        fd = -1;
     }
     freeaddrinfo(res);
+    if (fd < 0) {
+        writeError(msg);
+    }
     return fd;
 }
 
@@ -123,17 +141,17 @@ int main(int argc, char **argv) {
     setvbuf(stdin, NULL, _IONBF, 0);
     signal(SIGPIPE, SIG_IGN);
 
+    if ((gSockfd = connectTo(argv[optind], port)) < 0) {
+        return 1;
+    }
+
+    // Only now: before there is a session to end, Ctrl-C can simply kill the client,
+    // which also works while getaddrinfo waits for a name server.
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = onSigint;
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGINT, &sa, NULL) < 0) {
         writeError("sigaction() error\n");
-        return 1;
-    }
-
-    if ((gSockfd = connectTo(argv[optind], port)) < 0) {
-        snprintf(connMsg, sizeof(connMsg), "Cannot connect to %s port %s.\n", argv[optind], port);
-        writeError(connMsg);
         return 1;
     }
 
