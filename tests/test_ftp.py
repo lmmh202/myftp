@@ -831,6 +831,169 @@ class CommandLineTests(FtpTestCase):
             self.assertTrue(str(ctx.exception).startswith("550"), ctx.exception)
 
 
+class ListingTests(FtpTestCase):
+    """LIST and NLST: every entry, in ls -l format, with nothing from outside the root."""
+
+    # type and permissions, links, owner, group, size, month, day, time or year, name
+    LINE = re.compile(r"([-dlpscb])([-r][-w][-x]){3} +(\d+) (\S+) (\S+) (\d+) "
+                      r"([A-Z][a-z]{2}) ([ \d]\d) (\d\d:\d\d| \d{4}) (.+)")
+
+    def raw_listing(self, ftp, cmd):
+        with ftp.transfercmd(cmd) as conn:
+            data = b"".join(iter(lambda: conn.recv(65536), b""))
+        self.assertTrue(ftp.voidresp().startswith("226"))
+        self.assertTrue(data == b"" or data.endswith(b"\r\n"), data[-80:])
+        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+        return [os.fsdecode(line) for line in data.split(b"\r\n")[:-1]]
+
+    def entries(self, ftp, cmd):
+        found = {}
+        for line in self.raw_listing(ftp, cmd):
+            m = self.LINE.fullmatch(line)
+            self.assertIsNotNone(m, line)
+            found[m[10]] = {"type": m[1], "links": int(m[3]), "size": int(m[6]), "date": (m[7], m[8], m[9])}
+        return found
+
+    def make_files(self, directory, names):
+        os.mkdir(self.path(directory))
+        for name in names:
+            open(self.path(os.path.join(directory, name)), "w").close()
+
+    def test_long_format(self):
+        year = time.localtime().tm_year
+        os.mkdir(self.path("my dir"))
+        old = time.mktime((year - 2, 3, 5, 12, 0, 0, 0, 0, -1))
+        os.utime(self.path("blob.bin"), (old, old))
+        os.link(self.path("blob.bin"), self.path("two  names"))
+        with open(self.path("new.txt"), "w") as f:
+            f.write("12345")
+        with open(self.path("future"), "w"):
+            pass
+        os.utime(self.path("future"), (time.time() + 86400 * 30,) * 2)
+        ftp = self.login()
+        for mode in ("A", "I"):
+            ftp.sendcmd("TYPE " + mode)
+            found = self.entries(ftp, "LIST")
+            self.assertEqual(set(found), {".", "..", "my dir", "blob.bin", "two  names", "new.txt", "future"})
+            self.assertEqual(found["my dir"]["type"], "d")
+            self.assertEqual(found["two  names"], {"type": "-", "links": 2, "size": len(PAYLOAD),
+                                                   "date": ("Mar", " 5", f" {year - 2}")})
+            self.assertEqual(found["new.txt"]["size"], 5)
+            self.assertIn(":", found["new.txt"]["date"][2])
+            self.assertNotIn(":", found["future"]["date"][2])
+
+    def test_list_of_one_file(self):
+        with open(self.path("my file.txt"), "w") as f:
+            f.write("123")
+        ftp = self.login()
+        for cmd in ("LIST my file.txt", "NLST -l my file.txt"):
+            found = self.entries(ftp, cmd)
+            self.assertEqual(list(found), ["my file.txt"])
+            self.assertEqual(found["my file.txt"]["size"], 3)
+        self.assertEqual(self.raw_listing(ftp, "NLST -a my file.txt"), ["my file.txt"])
+
+    def test_missing_directory_fails_before_150(self):
+        with self.assertRaises(ftplib.error_perm) as ctx:
+            self.login().transfercmd("LIST no such dir")
+        self.assertIn("no such dir", str(ctx.exception))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every directory")
+    def test_unreadable_directory_fails(self):
+        os.mkdir(self.path("closed"))
+        open(self.path("closed/f"), "w").close()
+        self.addCleanup(os.chmod, self.path("closed"), 0o700)
+        ftp = self.login()
+        os.chmod(self.path("closed"), 0)
+        with self.assertRaises(ftplib.error_perm):
+            ftp.transfercmd("NLST closed")
+        os.chmod(self.path("closed"), 0o400)  # names can be read, attributes cannot
+        self.assertEqual(ftp.nlst("closed"), ["f"])
+        with self.assertRaises(ftplib.error_perm):
+            ftp.retrlines("LIST closed", lambda line: None)
+        self.assertEqual(ftp.sendcmd("NOOP")[:3], "200")
+
+    def test_links_show_only_targets_inside_the_root(self):
+        secret = os.path.join(self.tmp, "secret")
+        with open(secret, "w") as f:
+            f.write("x" * 54321)
+        os.mkdir(self.path("real"))
+        os.mkdir(self.path("links"))
+        os.symlink("../real", self.path("links/dir"))
+        os.symlink("../blob.bin", self.path("links/file"))
+        os.symlink("file", self.path("links/chain"))
+        os.symlink(secret, self.path("links/outside"))
+        os.symlink("../..", self.path("links/outdir"))
+        os.symlink("nowhere", self.path("links/dangling"))
+        os.symlink("loop", self.path("links/loop"))
+        ftp = self.login()
+        found = self.entries(ftp, "LIST links")
+        self.assertEqual({n: e["type"] for n, e in found.items()},
+                         {".": "d", "..": "d", "dir": "d", "file": "-", "chain": "-",
+                          "outside": "l", "outdir": "l", "dangling": "l", "loop": "l"})
+        self.assertEqual(found["file"]["size"], len(PAYLOAD))
+        self.assertEqual(found["chain"]["size"], len(PAYLOAD))
+        self.assertEqual(found["outside"]["size"], len(secret))  # the link's own size
+        ftp.cwd("links/dir")
+        self.assertEqual(ftp.pwd(), "/real")
+
+    def test_parent_of_root_is_not_shown(self):
+        os.utime(self.tmp, (0, 0))
+        found = self.entries(self.login(), "LIST")
+        self.assertEqual(found[".."], found["."])
+
+    def test_control_bytes_in_names_are_masked(self):
+        self.make_files("odd", ["a\nb", "c\r\nd", "e\x1b[2J\x7f", "한글 이름"])
+        ftp = self.login()
+        names = ["a?b", "c??d", "e?[2J?", "한글 이름"]
+        self.assertEqual(self.raw_listing(ftp, "NLST odd"), names)
+        self.assertEqual(set(self.entries(ftp, "LIST odd")), {".", "..", *names})
+        os.rename(self.path("odd"), self.path("x\r\n230 y"))
+        os.symlink("x\r\n230 y", self.path("link"))
+        ftp.cwd("link")
+        self.assertEqual(ftp.sendcmd("PWD"), '257 "/x??230 y" is current directory')
+
+    def test_many_and_long_names_are_all_sent_in_order(self):
+        names = [f"n{i:04d}-" + "x" * 100 for i in range(1500)]  # over the old 1024 and 64KB
+        self.make_files("many", names)
+        ftp = self.login()
+        self.assertEqual(self.raw_listing(ftp, "NLST many"), names)
+        self.assertEqual(list(self.entries(ftp, "LIST many")), [".", "..", *names])
+
+    def test_more_names_than_one_sorted_run(self):
+        self.proc.terminate()
+        self.proc.wait()
+        self.extra_env = {"MYFTP_DATA_TIMEOUT": "3"}
+        self.assertTrue(self.start_server())
+        run = 16384
+        names = [f"{i:05d}-" + "x" * 240 for i in range(run + 100)]
+        self.make_files("huge", names)
+        ftp = self.login()
+        listed = self.raw_listing(ftp, "NLST huge")
+        self.assertEqual(sorted(listed), names)
+        self.assertEqual(listed[:run], sorted(listed[:run]))
+        self.assertEqual(listed[run:], sorted(listed[run:]))
+        self.assertEqual(sorted(self.entries(ftp, "LIST huge")), [".", "..", *names])
+
+        # The client closes the data connection midway.
+        with ftp.transfercmd("LIST huge") as conn:
+            conn.recv(1024)
+        with self.assertRaises(ftplib.error_perm) as ctx:
+            ftp.getresp()
+        self.assertTrue(str(ctx.exception).startswith("550"), ctx.exception)
+        self.assertEqual(ftp.sendcmd("NOOP")[:3], "200")
+
+        # The client never reads. The listing is larger than the socket buffers.
+        with socket.socket() as conn:
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            conn.settimeout(10)
+            conn.connect(ftp.makepasv())
+            self.assertTrue(ftp.sendcmd("LIST huge").startswith("150"))
+            with self.assertRaises(ftplib.error_perm) as ctx:
+                ftp.getresp()
+            self.assertTrue(str(ctx.exception).startswith("550"), ctx.exception)
+        self.assertEqual(ftp.sendcmd("NOOP")[:3], "200")
+
+
 class BundledClientTests(FtpTestCase):
     def run_cli(self, *commands):
         script = "\n".join([USER, PASSWORD, *commands, "quit", ""])

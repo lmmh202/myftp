@@ -23,11 +23,13 @@
 #include "io.h"
 
 #define BUF_SIZE 4096
-#define MAX_ENTRIES 1024
+#define LIST_SORT_MAX 16384          // names held in memory and sorted at once
+#define LIST_OUT_SIZE 16384
+#define LIST_LINE_SIZE (BUF_SIZE + 1024) // longest name argument plus the other fields
+#define LIST_RECENT_S 15778476       // six months; older entries list the year
 #define PATH_LEN 512
 #define MAX_CMD_LINE 4096            // longest accepted command line, with CRLF
 #define MAX_REPLY_TEXT 900           // clients read reply lines into small buffers
-#define LIST_CAP 65536
 #define USER_NAME_LEN 64
 #define LOG_NAME "logfile"
 #define PASV_ACCEPT_TIMEOUT_MS 10000
@@ -65,8 +67,6 @@ struct session {
     char clientIp[32];               // client IPv4 string for logging
     unsigned short clientPort;       // client TCP port for logging
     time_t sessionStart;             // session start time for LOG_OUT duration
-    char listBuf[LIST_CAP];          // NLST/LIST listing assembled before data send
-    size_t listLen;                  // used length of listBuf
     char rnfrBuf[PATH_LEN];          // path saved between RNFR and RNTO
     int waitingRnto;                 // 1 if RNFR received, RNTO expected next
     char root[PATH_LEN];             // resolved root the client cannot leave; "" for "/"
@@ -126,13 +126,9 @@ int execStor(int connfd, char *fileName, int append);
 
 // listing.c
 int cmpStr(const void *a, const void *b);
-void listReset(void);
-int listAppend(const char *chunk);
 void getPermStr(const struct stat *st, char *permBuf);
 void fillOwnerGroupNames(const struct stat *st, char *userBuf, size_t userBufSz, char *grpBuf, size_t grpBufSz);
-void formatLongListLine(const struct stat *st, const char *name, char *buf);
-int execNlst(char *option, const char *targetPath, const char *displayName);
-int execList(const char *targetPath, const char *displayName);
+void formatLongListLine(const struct stat *st, const char *name, char *buf, size_t bufSz);
 int execDirListXfer(int connfd, char *arg, int isList);
 
 // fsops.c

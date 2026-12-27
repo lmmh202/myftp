@@ -64,7 +64,8 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 - A line over `MAX_CMD_LINE` gets one `500` and a line with NUL or a stray CR gets `501`; no part of either is run.
 - Send replies with `sendReply`: it caps the text so the CRLF always fits, and masks control bytes in the log. `257` replies quote the path with `quotePath`.
 - The `REST` offset survives `PORT`/`PASV`/`EPSV` and is cleared by any other command. The logic is `keepsRest` in `dispatchFtpCmd`.
-- `NLST` sends one name per line, per the RFC. Standard clients depend on this, so do not output multiple columns.
+- `NLST` sends one name per line, per the RFC. Standard clients depend on this, so do not output multiple columns. `LIST` lines follow `ls -l`.
+- Listings have no entry cap: `sendDirectory` sorts and sends `LIST_SORT_MAX` names at a time, and all listing bytes leave through `listFlush`. A link shows its target's attributes only when `resolvePath` accepts the target, so nothing outside the root is shown.
 - Every client-supplied path must go through `resolvePath` (`path.c`) before touching the file system: `PATH_FOLLOW` for reading or entering an existing path, `PATH_ENTRY` for creating, deleting or renaming the entry itself. Paths are virtual: `/` is the session root, `..` at the root stays there, and `PWD` never shows the real path.
 - `PORT` only connects back to the control connection's IP on a port of 1024 or above; anything else gets `500` without a connection attempt.
 - When adding a command, register it in `dispatchFtpCmd`, and update the `FEAT` reply and `keepsRest` if needed.
