@@ -1,13 +1,18 @@
 """End-to-end tests: run the real server and talk to it over TCP."""
+import fcntl
 import ftplib
 import hashlib
 import io
 import os
+import pty
 import re
+import select
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
+import termios
 import threading
 import time
 import unittest
@@ -30,6 +35,13 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def passwd_entry(user, password, iterations=1000):
+    """A passwd line; few iterations keep logins fast in sanitizer builds."""
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+    return f"{user}:$pbkdf2-sha256${iterations}${salt.hex()}${digest.hex()}:1000:1000::/:/bin/sh\n"
+
+
 class FtpTestCase(unittest.TestCase):
     extra_env = {}  # server environment on top of MYFTP_ROOT; values may use {tmp}
 
@@ -40,8 +52,9 @@ class FtpTestCase(unittest.TestCase):
         self.local = os.path.join(self.tmp, "local")
         for d in (self.conf, self.data, self.local):
             os.mkdir(d)
-        for name in ("passwd", "access.txt", "motd"):
+        for name in ("access.txt", "motd"):
             shutil.copy(os.path.join(ROOT, name), self.conf)
+        self.write_passwd(passwd_entry(USER, PASSWORD))
         with open(self.path("blob.bin"), "wb") as f:
             f.write(PAYLOAD)
 
@@ -76,6 +89,10 @@ class FtpTestCase(unittest.TestCase):
         self.proc.terminate()
         self.proc.wait()
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_passwd(self, text):
+        with open(os.path.join(self.conf, "passwd"), "w") as f:
+            f.write(text)
 
     def path(self, name):
         return os.path.join(self.data, name)
@@ -561,6 +578,35 @@ class LimitTests(FtpTestCase):
 class PasswordTests(FtpTestCase):
     """Hashed passwd entries, login replies and the hashpw command."""
 
+    def connect(self):
+        ftp = ftplib.FTP(timeout=30)
+        ftp.connect(HOST, self.port)
+        self.addCleanup(ftp.close)
+        return ftp
+
+    def reply(self, ftp, cmd):
+        try:
+            return ftp.sendcmd(cmd)
+        except ftplib.Error as e:
+            return str(e)
+
+    def attempt(self, user, password):
+        """Log in on a new connection; return both replies and the time PASS took."""
+        ftp = self.connect()
+        first = self.reply(ftp, f"USER {user}")
+        start = time.monotonic()
+        return first, self.reply(ftp, f"PASS {password}"), time.monotonic() - start
+
+    def hashpw(self, data):
+        return subprocess.run([SRV, "hashpw"], input=data, capture_output=True, timeout=60)
+
+    def assert_hash_of(self, field, password):
+        m = re.fullmatch(r"\$pbkdf2-sha256\$(\d+)\$([0-9a-f]{32})\$([0-9a-f]{64})", field)
+        self.assertIsNotNone(m, field)
+        self.assertEqual(int(m.group(1)), 600_000)
+        digest = hashlib.pbkdf2_hmac("sha256", password, bytes.fromhex(m.group(2)), 600_000)
+        self.assertEqual(m.group(3), digest.hex())
+
     def test_published_vectors(self):
         out = os.path.join(self.tmp, "hash_vectors")
         src = os.path.join(ROOT, "src", "server")
@@ -569,6 +615,162 @@ class PasswordTests(FtpTestCase):
                         os.path.join(src, "sha256.c")], check=True)
         done = subprocess.run([out], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+    def test_login_matches_hashlib(self):
+        # Lengths around the HMAC block size, where long keys are hashed first.
+        passwords = {f"u{n}": "k" * n for n in (1, 55, 56, 63, 64, 65, 200)}
+        passwords["utf8"] = "\ube44\ubc00\ubc88\ud638"
+        self.write_passwd("".join(passwd_entry(u, p, 1 + i) for i, (u, p) in enumerate(passwords.items())))
+        for user, password in passwords.items():
+            with self.subTest(user=user):
+                ftp = self.connect()
+                ftp.encoding = "utf-8"
+                self.assertEqual(self.reply(ftp, f"USER {user}")[:3], "331")
+                self.assertEqual(self.reply(ftp, f"PASS {password}")[:3], "230")
+        self.assertEqual(self.attempt("u64", "k" * 65)[1][:3], "430")
+
+    def test_repository_passwd_is_the_demo_password(self):
+        with open(os.path.join(ROOT, "passwd")) as f:
+            name, field = f.read().split(":")[:2]
+        self.assertEqual(name, USER)
+        self.assert_hash_of(field, PASSWORD.encode())
+
+    def test_unknown_user_is_not_revealed(self):
+        # The demo user has a cheaper hash than the other entry, which must not show either.
+        self.write_passwd(passwd_entry(USER, PASSWORD, 1000) + passwd_entry("other", "x", 200_000))
+        known = self.attempt(USER, "wrong")
+        unknown = self.attempt("nobody", "wrong")
+        self.assertEqual(known[0], "331 Password is required for demo.")
+        self.assertEqual(unknown[0], "331 Password is required for nobody.")
+        self.assertEqual(known[1], "430 Invalid username or password")
+        self.assertEqual(unknown[1], known[1])
+        costly = self.attempt("other", "wrong")[2]
+        # Beyond the fixed 1 s delay, all three spend the 200,000 iterations.
+        for name, took in (("known", known[2]), ("unknown", unknown[2])):
+            self.assertGreater(took - 1, (costly - 1) / 3, name)
+
+    def test_failures_add_up_across_user_commands(self):
+        ftp = self.connect()
+        for user, code in (("demo", "430"), ("nobody", "430"), ("demo", "530")):
+            self.assertEqual(self.reply(ftp, f"USER {user}")[:3], "331")
+            self.assertEqual(self.reply(ftp, "PASS wrong")[:3], code)
+        self.assertEqual(ftp.sock.recv(1), b"")
+
+    def test_login_still_works_after_two_failures(self):
+        ftp = self.connect()
+        self.reply(ftp, "USER demo")
+        # The user stays selected after 430, as released clients repeat only PASS.
+        self.assertEqual(self.reply(ftp, "PASS wrong")[:3], "430")
+        self.assertEqual(self.reply(ftp, "PASS")[:3], "430")
+        self.assertEqual(self.reply(ftp, f"PASS {PASSWORD}")[:3], "230")
+
+    def test_pass_needs_a_user(self):
+        ftp = self.connect()
+        self.assertEqual(self.reply(ftp, f"PASS {PASSWORD}")[:3], "503")
+        self.assertEqual(self.reply(ftp, "USER demo")[:3], "331")
+        self.assertEqual(self.reply(ftp, "USER")[:3], "430")  # forgets the earlier name
+        self.assertEqual(self.reply(ftp, f"PASS {PASSWORD}")[:3], "503")
+        self.assertEqual(self.reply(ftp, "USER demo")[:3], "331")
+        self.assertEqual(self.reply(ftp, f"PASS {PASSWORD}")[:3], "230")
+
+    def test_refuses_to_start_on_bad_entries(self):
+        good = passwd_entry(USER, PASSWORD)
+        field = good.split(":")[1]
+        _, scheme, count, salt, digest = field.split("$")
+        bad = {
+            "plaintext": "s3cret-pw",
+            "empty": "",
+            "other scheme": f"$6${salt}${digest}",
+            "zero iterations": f"${scheme}$0${salt}${digest}",
+            "too many iterations": f"${scheme}$5000001${salt}${digest}",
+            "overflowing iterations": f"${scheme}$4294968296${salt}${digest}",
+            "signed iterations": f"${scheme}$+{count}${salt}${digest}",
+            "short salt": f"${scheme}${count}${salt[2:]}${digest}",
+            "short hash": f"${scheme}${count}${salt}${digest[:-1]}",
+            "long hash": f"${scheme}${count}${salt}${digest}0",
+            "bad digit": f"${scheme}${count}${salt}${digest[:-1]}g",
+        }
+        lines = {why: f"bob:{f}:1:1\n" for why, f in bad.items()}
+        lines["no colon"] = "s3cret-pw\n"
+        lines["no name"] = f":{field}\n"
+        lines["long name"] = f"{'n' * 64}:{field}\n"
+        for why, line in lines.items():
+            with self.subTest(why):
+                self.write_passwd(good + "\n" + line)
+                done = subprocess.run([SRV, str(free_port())], cwd=self.conf, timeout=10,
+                                      capture_output=True, text=True)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("passwd line 3:", done.stderr)
+                self.assertIn("srv hashpw", done.stderr)
+                for part in ("s3cret-pw", "bob", salt[2:], digest[:-1]):
+                    self.assertNotIn(part, done.stdout + done.stderr)
+        os.remove(os.path.join(self.conf, "passwd"))
+        done = subprocess.run([SRV, str(free_port())], cwd=self.conf, timeout=10, capture_output=True)
+        self.assertEqual(done.returncode, 1)
+
+    def test_entry_broken_while_running_cannot_log_in(self):
+        self.write_passwd(f"{USER}:{PASSWORD}:1000:1000::/:/bin/sh\n" + passwd_entry("other", "x"))
+        self.assertEqual(self.attempt(USER, PASSWORD)[1][:3], "430")
+        self.assertEqual(self.attempt("other", "x")[1][:3], "230")
+
+    def test_hashpw_reads_one_line(self):
+        for data, password in ((b"pass word\nignored\n", b"pass word"), (b"no newline", b"no newline"),
+                               (b"crlf\r\n", b"crlf")):
+            done = self.hashpw(data)
+            self.assertEqual((done.returncode, done.stderr), (0, b""))
+            self.assertTrue(done.stdout.endswith(b"\n"))
+            self.assert_hash_of(done.stdout.decode()[:-1], password)
+        self.assertNotEqual(self.hashpw(b"same\n").stdout, self.hashpw(b"same\n").stdout)
+
+    def test_hashpw_rejects_unusable_input(self):
+        for data in (b"", b"\n", b"nul\0byte\n", b"x" * 1025 + b"\n"):
+            done = self.hashpw(data)
+            self.assertEqual((done.returncode, done.stdout), (1, b""), data[:10])
+
+    def hashpw_on_terminal(self, *answers):
+        """Answer the prompts of hashpw on a pseudo-terminal; return its exit status,
+        stdout, everything the terminal showed and whether echo is on afterwards."""
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        # The shell owns the terminal, so it is still there for stty after an interrupt.
+        proc = subprocess.Popen(
+            ["sh", "-c", 'trap : INT; "$0" hashpw; echo "status $?"; stty -a', SRV],
+            stdin=slave, stdout=subprocess.PIPE, stderr=slave, text=True,
+            preexec_fn=lambda: (os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
+        os.close(slave)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.kill)
+        shown = b""
+        prompts = 0
+        # Read like a terminal until the shell exits: restoring the mode waits for output.
+        while select.select([master], [], [], 30)[0]:
+            try:
+                data = os.read(master, 1024)
+            except OSError:              # how Linux reports that the other side is closed
+                break
+            if not data:
+                break
+            shown += data
+            if shown.count(b"assword: ") > prompts:
+                os.write(master, answers[prompts])
+                prompts += 1
+        out, _, rest = proc.communicate(timeout=30)[0].partition("status ")
+        status, _, modes = rest.partition("\n")
+        return int(status), out, shown, "echo" in modes.split()
+
+    def test_hashpw_prompts_without_echo(self):
+        code, out, shown, echo = self.hashpw_on_terminal(b"typed pw\n", b"typed pw\n")
+        self.assertEqual((code, echo), (0, True))
+        self.assert_hash_of(out.rstrip("\n"), b"typed pw")
+        self.assertNotIn(b"typed", shown)
+
+    def test_hashpw_refuses_a_mistyped_repeat(self):
+        code, out, shown, echo = self.hashpw_on_terminal(b"typed pw\n", b"other pw\n")
+        self.assertEqual((code, out, echo), (1, "", True))
+
+    def test_hashpw_restores_the_terminal_on_interrupt(self):
+        code, out, _, echo = self.hashpw_on_terminal(b"\x03")
+        self.assertEqual((code, out, echo), (128 + signal.SIGINT, "", True))
 
 
 class MetadataTests(FtpTestCase):

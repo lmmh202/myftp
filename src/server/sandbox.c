@@ -150,24 +150,11 @@ int initSandboxes(void) {
  */
 static int makeToken(char *out, size_t outSz) {
     unsigned char raw[SANDBOX_TOKEN_BYTES];
-    size_t got = 0;
-    ssize_t n;
-    size_t i;
-    int fd;
 
-    if (outSz < sizeof(raw) * 2 + 1 || (fd = open("/dev/urandom", O_RDONLY)) < 0) {
+    if (outSz < sizeof(raw) * 2 + 1 || randomBytes(raw, sizeof(raw)) < 0) {
         return -1;
     }
-    while (got < sizeof(raw) && (n = read(fd, raw + got, sizeof(raw) - got)) > 0) {
-        got += (size_t)n;
-    }
-    close(fd);
-    if (got != sizeof(raw)) {
-        return -1;
-    }
-    for (i = 0; i < sizeof(raw); i++) {
-        snprintf(out + i * 2, 3, "%02x", raw[i]);
-    }
+    toHex(raw, sizeof(raw), out);
     return 0;
 }
 
