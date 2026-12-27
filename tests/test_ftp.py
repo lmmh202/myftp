@@ -558,6 +558,19 @@ class LimitTests(FtpTestCase):
         self.assertGreaterEqual(time.monotonic() - start, 0.9)
 
 
+class PasswordTests(FtpTestCase):
+    """Hashed passwd entries, login replies and the hashpw command."""
+
+    def test_published_vectors(self):
+        out = os.path.join(self.tmp, "hash_vectors")
+        src = os.path.join(ROOT, "src", "server")
+        subprocess.run([*os.environ.get("CC", "cc").split(), "-O2", "-std=gnu11", "-Wall", "-Werror",
+                        "-I", src, "-o", out, os.path.join(ROOT, "tests", "hash_vectors.c"),
+                        os.path.join(src, "sha256.c")], check=True)
+        done = subprocess.run([out], capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+
 class MetadataTests(FtpTestCase):
     def test_size(self):
         ftp = self.login()
