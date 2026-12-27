@@ -129,7 +129,7 @@ Docker 이미지는 root가 아닌 사용자로 실행되며, 세션별 격리 �
 deploy/deploy.sh   # 커밋된 HEAD를 SSH로 OCI 인스턴스에 보내 그곳에서 빌드하고 재시작
 ```
 
-포트 2121과 30000-30009 개방, `ftp.hyeong.space` DNS 레코드, HTTPS 리버스 프록시(Caddy)는 `lmmh202/infra`에서 관리합니다.
+FTP 컨테이너의 Docker 네트워크에는 IPv6가 켜져 있어 서버가 IPv6 클라이언트의 실제 주소를 봅니다 (Docker 27 이상). 포트 2121과 30000-30019 개방, `ftp.hyeong.space` DNS 레코드, HTTPS 리버스 프록시(Caddy)는 `lmmh202/infra`에서 관리합니다.
 
 ### 세션 웹 뷰 (`web/`)
 

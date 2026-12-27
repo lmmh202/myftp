@@ -19,7 +19,7 @@ python3 -m unittest discover -s tests -k test_name -v
 # Build with the same flags as CI
 make clean && make CFLAGS="-O1 -g -Wall -Wextra -Werror -std=gnu11 -fsanitize=address,undefined"
 
-# Docker demo (demo / demo123, port 2121, passive ports 30000-30009)
+# Docker demo (demo / demo123, port 2121, passive ports 30000-30019)
 docker compose up --build
 
 # Build the client binary for an npm platform package (darwin, linux-x64, linux-arm64)
@@ -49,7 +49,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 - With `MYFTP_SANDBOX` and `MYFTP_WEB_URL` set, the server names each sandbox `session-<128-bit hex token>` and sends `230-Watch your files live: <url>/s/<token>` before `230`. The token is the only access control, so it must never reach a log: that line is written with `writeFull`, not `sendReply`, and the viewer logs routes without paths.
 - `web/viewer.py` serves `/s/<token>`, `/s/<token>/files` (JSON listing) and `/s/<token>/raw/<path>`. Keep uploaded content inert: previews are `text/plain` rendered with `textContent`, downloads are attachments, and every path component is checked with `lstat` so `..` and symbolic links are refused.
-- In production both containers share the `sessions` tmpfs volume (the viewer mounts it read-only) and run as UID 10001.
+- In production `myftp` is alone on the IPv6-enabled `ftp` network, so it sees the real addresses of IPv6 clients; the per-network limits and the passive peer check depend on that. Both containers share the `sessions` tmpfs volume (the viewer mounts it read-only) and run as UID 10001.
 
 ### Client
 
