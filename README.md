@@ -20,7 +20,7 @@ C와 POSIX 소켓 API로 작성한 FTP 서버와 클라이언트입니다. 기�
 설치 없이 실서버 데모에 접속해 세션을 유지할 수 있습니다 (Node.js 18 이상, macOS, Linux).
 
 ```sh
-npx @lmmh202/ftp      # 데모 계정으로 자동 로그인, 세션 링크 출력
+npx @lmmh202/ftp      # TLS로 접속해 데모 계정으로 자동 로그인, 세션 링크 출력
 ```
 
 직접 빌드해 실행할 수도 있습니다.
@@ -167,7 +167,7 @@ Python 표준 라이브러리만 쓰는 작은 웹 서비스가 세션 폴더를
 
 ### npm 배포 (`npm/`)
 
-자체 C 클라이언트를 플랫폼별로 미리 컴파일해 npm에 올립니다. `@lmmh202/ftp`는 실행 시 맞는 바이너리를 고르는 작은 JS 래퍼이고, 바이너리는 `optionalDependencies`인 `@lmmh202/ftp-darwin`(arm64·x64 유니버설), `@lmmh202/ftp-linux-x64`, `@lmmh202/ftp-linux-arm64`(musl 정적 링크)에 들어 있습니다. `v*` 태그를 푸시하면 `.github/workflows/release.yml`이 빌드하고 게시합니다 (저장소 시크릿 `NPM_TOKEN` 필요).
+자체 C 클라이언트를 플랫폼별로 미리 컴파일해 npm에 올립니다. `@lmmh202/ftp`는 실행 시 맞는 바이너리를 고르는 작은 JS 래퍼이고, 바이너리는 `optionalDependencies`인 `@lmmh202/ftp-darwin`(arm64·x64 유니버설), `@lmmh202/ftp-linux-x64`, `@lmmh202/ftp-linux-arm64`(musl 정적 링크)에 들어 있습니다. 모두 OpenSSL을 정적으로 포함하므로 따로 설치할 것이 없습니다. macOS용은 버전과 SHA-256을 고정한 OpenSSL 소스를 `npm/.cache`에 받아 빌드하고, Linux용은 Alpine 패키지를 씁니다. `v*` 태그를 푸시하면 `.github/workflows/release.yml`이 빌드하고 게시합니다 (저장소 시크릿 `NPM_TOKEN` 필요). 인자 없이 실행하면 데모에 TLS로만 접속하므로, 태그를 푸시하기 전에 데모 서버가 TLS를 지원해야 합니다.
 
 ```sh
 npm/build-client.sh darwin|linux-x64|linux-arm64   # 로컬에서 바이너리 빌드
@@ -194,7 +194,7 @@ make test TLS=1    # TLS 테스트까지 실행 (openssl 명령 필요)
 - TLS는 `make TLS=1` 빌드에서 지원하며, 공개 데모는 호환성을 위해 평문 접속도 허용합니다. 평문으로 접속하면 비밀번호와 파일 내용이 네트워크에 그대로 드러납니다. `MYFTP_TLS_REQUIRED=1`은 이런 로그인을 거부하지만, 클라이언트가 응답을 확인하지 않고 먼저 보낸 비밀번호까지 막지는 못합니다.
 - 자체 클라이언트(`cli`)는 `-t`를 주지 않으면 평문으로 접속합니다. 인증서가 폐기되었는지(CRL, OCSP)는 확인하지 않습니다.
 - TLS 업로드를 `close_notify` 없이 끝내는 클라이언트는 파일을 모두 보냈어도 `550`을 받습니다.
-- OpenSSL의 보안 수정은 이미지를 다시 빌드해야 적용됩니다.
+- OpenSSL의 보안 수정은 서버 이미지를 다시 빌드하고 npm 패키지를 새로 게시해야 적용됩니다.
 - 비밀번호 해시(PBKDF2)는 메모리를 많이 쓰는 방식이 아니어서, `passwd`가 유출되면 짧은 비밀번호는 GPU로 추측할 수 있습니다.
 - 로그인마다 해시 계산에 CPU를 쓰므로, CPU 제한이 작은 환경에서 로그인이 한꺼번에 몰리면 응답이 몇 초씩 늦어집니다.
 - 세션 프로세스가 취약점으로 장악되면 Landlock이 있어도 외부와 내부 네트워크에 연결하고, `passwd`의 해시와 부모에게서 물려받은 메모리(TLS 개인 키가 들어 있고, 다른 세션의 폴더 이름이 남아 있을 수 있음)를 읽고, 다른 파일의 크기 같은 정보를 확인하고, 로그를 고칠 수 있습니다. 커널 취약점도 막지 못합니다.
