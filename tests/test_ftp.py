@@ -7,10 +7,12 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRV = os.path.join(ROOT, "srv")
@@ -594,6 +596,239 @@ class MetadataTests(FtpTestCase):
                     text += f.read()
         self.assertIn("PASS ****", text)
         self.assertNotIn(PASSWORD, text)
+
+
+class RawSession:
+    """A control connection that sends exact bytes and returns whole reply lines."""
+
+    def __init__(self, port, login=True):
+        self.sock = socket.create_connection((HOST, port), 10)
+        self.file = self.sock.makefile("rb")
+        self.reply()
+        if login:
+            self.send(f"USER {USER}")
+            self.send(f"PASS {PASSWORD}")
+
+    def reply(self):
+        line = self.file.readline()
+        assert line.endswith(b"\r\n"), line
+        return line[:-2].decode()
+
+    def send(self, line, end=b"\r\n"):
+        self.sock.sendall((line if isinstance(line, bytes) else line.encode()) + end)
+        return self.reply()
+
+    def close(self):
+        self.file.close()
+        self.sock.close()
+
+
+class NameTests(FtpTestCase):
+    """The argument is everything after one space, byte for byte."""
+
+    NAMES = ("my file.txt", " lead", "trail ", "a  b", "-al", "-al x", "한글 이름.txt", 'q"x', "#h?a%20.txt")
+
+    def test_round_trip_leaves_similar_names_alone(self):
+        for decoy in ("my", "lead", "trail", "a", "b", "x"):
+            with open(self.path(decoy), "wb") as f:
+                f.write(b"decoy")
+        ftp = self.login()
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                body = name.encode() * 3
+                ftp.storbinary(f"STOR {name}", io.BytesIO(body))
+                self.assertEqual(self.read(name), body)
+                self.assertEqual(self.fetch(ftp, name), body)
+                self.assertEqual(ftp.size(name), len(body))
+                self.assertIn(name, ftp.nlst())
+                self.assertEqual(ftp.nlst("./" + name), ["./" + name])
+                ftp.rename(name, name + " (2)")
+                self.assertFalse(os.path.exists(self.path(name)))
+                ftp.delete(name + " (2)")
+                self.assertFalse(os.path.exists(self.path(name + " (2)")))
+        for decoy in ("my", "lead", "trail", "a", "b", "x"):
+            self.assertEqual(self.read(decoy), b"decoy")
+
+    def test_directories_and_quoted_paths(self):
+        ftp = self.login()
+        for name in ("new dir", 'say "hi" ', " x"):
+            with self.subTest(name=name):
+                self.assertEqual(ftp.mkd(name), "/" + name)  # ftplib undoubles the quotes
+                self.assertTrue(os.path.isdir(self.path(name)))
+                ftp.cwd(name)
+                self.assertEqual(ftp.pwd(), "/" + name)
+                self.assertEqual(ftp.mkd("in ner"), f"/{name}/in ner")
+                ftp.rmd("in ner")
+                ftp.cwd("/")
+                ftp.rmd(name)
+                self.assertFalse(os.path.exists(self.path(name)))
+        self.assertEqual(ftp.sendcmd('MKD q"d'), '257 "/q""d" created.')
+
+    def test_password_with_spaces(self):
+        with open(os.path.join(self.conf, "passwd"), "a") as f:
+            f.write("\nspacey:my pass  word\n")
+        raw = RawSession(self.port, login=False)
+        self.addCleanup(raw.close)
+        raw.send("USER spacey")
+        self.assertTrue(raw.send("PASS my pass word").startswith("430"))
+        self.assertTrue(raw.send("PASS my pass  word").startswith("230"))
+
+    def test_list_flags_do_not_depend_on_files(self):
+        ftp = self.login()
+        for name in ("-al", ".hidden"):
+            ftp.storbinary(f"STOR {name}", io.BytesIO(b"x"))
+        lines = []
+        ftp.retrlines("LIST -al", lines.append)
+        self.assertTrue(any(line.endswith(" blob.bin") for line in lines), lines)
+        self.assertNotIn(".hidden", ftp.nlst())
+        self.assertIn(".hidden", ftp.nlst("-a"))
+        self.assertIn(".hidden", ftp.nlst("-a /"))
+        ftp.mkd("a b")
+        ftp.storbinary("STOR a b/c d", io.BytesIO(b"x"))
+        self.assertEqual(ftp.nlst("a b"), ["c d"])
+        lines = []
+        ftp.retrlines("NLST -la a b", lines.append)
+        self.assertTrue(any(line.endswith(" c d") for line in lines), lines)
+
+    @unittest.skipUnless(shutil.which("curl"), "curl is not installed")
+    def test_curl_round_trip(self):
+        src = os.path.join(self.local, "src")
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                url = f"ftp://{HOST}:{self.port}/" + urllib.parse.quote(name, safe="")
+                curl = ["curl", "-sS", "--max-time", "20", "-u", f"{USER}:{PASSWORD}"]
+                with open(src, "w") as f:
+                    f.write(name)
+                subprocess.run([*curl, "-T", src, url], check=True, capture_output=True)
+                self.assertEqual(self.read(name), name.encode())
+                got = subprocess.run([*curl, url], check=True, capture_output=True).stdout
+                self.assertEqual(got, name.encode())
+
+
+class CommandLineTests(FtpTestCase):
+    """Reading, checking and logging one command line."""
+
+    extra_env = {"MYFTP_LOG": "{tmp}/log"}
+    MAX_LINE = 4096  # with CRLF
+
+    def raw(self, login=True):
+        raw = RawSession(self.port, login)
+        self.addCleanup(raw.close)
+        return raw
+
+    def log(self):
+        with open(os.path.join(self.tmp, "log"), "rb") as f:
+            return f.read()
+
+    def test_overlong_line_gets_one_500_and_is_not_run(self):
+        raw = self.raw()
+        with open(self.path("victim"), "wb") as f:
+            f.write(b"x")
+        # Cut at the limit or at a read boundary, these would name "victim".
+        for line in ("DELE " + "/" * (self.MAX_LINE - 13) + "victim-keep.txt",
+                     "DELE " + "/" * (self.MAX_LINE - 11) + "victim",
+                     "x" * self.MAX_LINE + "DELE victim",
+                     "x" * 20_000 + "\rDELE victim"):
+            self.assertEqual(raw.send(line), "500 Command line too long.")
+            self.assertEqual(raw.send("NOOP"), "200 NOOP ok.")
+        self.assertEqual(self.read("victim"), b"x")
+
+    def test_longest_line_is_run(self):
+        raw = self.raw()
+        with open(self.path("victim"), "wb") as f:
+            f.write(b"x")
+        longest = "NOOP " + "x" * (self.MAX_LINE - 7)
+        self.assertEqual(raw.send(longest), "200 NOOP ok.")
+        self.assertTrue(raw.send(longest + "x").startswith("500"))
+
+    def test_overlong_password_is_not_run_or_logged(self):
+        raw = self.raw(login=False)
+        raw.send(f"USER {USER}")
+        self.assertTrue(raw.send("PASS " + "s3cret" * 1000).startswith("500"))
+        self.assertTrue(raw.send(f"PASS {PASSWORD}").startswith("230"))
+        self.assertNotIn(b"s3cret", self.log())
+
+    def test_lines_may_arrive_in_pieces_or_together(self):
+        raw = self.raw()
+        raw.sock.sendall(b"NOOP\r\nPWD\r\nNO")
+        self.assertEqual(raw.reply(), "200 NOOP ok.")
+        self.assertTrue(raw.reply().startswith("257"))
+        time.sleep(0.1)
+        self.assertEqual(raw.send("OP"), "200 NOOP ok.")
+        self.assertEqual(raw.send("noop", end=b"\n"), "200 NOOP ok.")
+
+    def test_nul_and_stray_cr_are_refused(self):
+        raw = self.raw()
+        for name in ("foo", "bar"):
+            with open(self.path(name), "wb") as f:
+                f.write(b"x")
+        for line in (b"DELE foo\0bar.txt", b"DELE bar\rbaz", b"DELE foo\0", b"DELE foo\r", b"\0"):
+            self.assertTrue(raw.send(line).startswith("501"), line)
+        self.assertEqual(self.read("foo") + self.read("bar"), b"xx")
+
+    def test_refused_line_clears_rest(self):
+        ftp = self.login()
+        ftp.sendcmd("TYPE I")
+        ftp.sendcmd("REST 100")
+        with self.assertRaises(ftplib.error_perm):
+            ftp.sendcmd("NOOP\0")
+        self.assertEqual(self.fetch(ftp, "blob.bin"), PAYLOAD)
+
+    def test_long_name_still_gets_a_whole_reply(self):
+        raw = self.raw()
+        for name in ("x" * 4080, "한" * 1300, "a" + "한" * 1300):
+            reply = raw.send("DELE " + name)  # asserts CRLF and valid UTF-8
+            self.assertTrue(reply.startswith("550 " + name[:290]))
+            self.assertLess(len(reply.encode()), 1000)
+            self.assertEqual(raw.send("NOOP"), "200 NOOP ok.")
+        self.assertTrue(all(len(line) < 1024 for line in self.log().split(b"\n")))
+        self.assertIn(b"DELE xxx", self.log())
+
+    def test_password_never_reaches_the_log(self):
+        for line in (f"PASS {PASSWORD}", f" PASS {PASSWORD}", f"pass {PASSWORD}",
+                     f"  PaSs {PASSWORD}", f"PASS  {PASSWORD}", f"PASS\t{PASSWORD}",
+                     f"\tPASS {PASSWORD}", f"PASS {PASSWORD}\0", f"PASS{PASSWORD}"):
+            raw = self.raw(login=False)
+            raw.send(f"USER {USER}")
+            raw.send(line)
+        raw = self.raw()
+        raw.send(f"pass {PASSWORD}")  # also after login
+        log = self.log()
+        self.assertIn(b"PASS ****", log)
+        self.assertNotIn(PASSWORD.encode(), log.lower())
+
+    def test_control_bytes_are_masked_in_the_log(self):
+        raw = self.raw()
+        raw.send("DELE a\x1b[2Jb\tc\x7f")
+        raw.send("NOOP")  # a reply is logged only after it is sent
+        log = self.log()
+        self.assertIn(b"DELE a?[2Jb?c?\n", log)
+        self.assertIn(b"550 a?[2Jb?c?: Can't find", log)
+        self.assertNotIn(b"\x1b", log)
+
+    def test_spaces_around_non_name_arguments_are_ignored(self):
+        raw = self.raw()
+        self.assertTrue(raw.send("TYPE  I ").startswith("201"))
+        self.assertTrue(raw.send("REST 10  ").startswith("350"))
+        self.assertTrue(raw.send("EPSV 1 ").startswith("229"))
+        self.assertTrue(raw.send("EPSV  ").startswith("229"))
+        self.assertTrue(raw.send("PWD ").startswith("257"))
+
+    @unittest.skipUnless(sys.platform == "linux", "needs /proc for a file that fails to read")
+    def test_file_read_error_is_not_reported_as_complete(self):
+        self.proc.terminate()
+        self.proc.wait()
+        self.extra_env = dict(self.extra_env, MYFTP_ROOT="/proc/self")
+        self.assertTrue(self.start_server())
+        for mode in ("I", "A"):
+            ftp = self.login()
+            ftp.sendcmd(f"TYPE {mode}")
+            conn = ftp.transfercmd("RETR mem")  # nothing is mapped at address 0
+            self.assertEqual(conn.recv(10), b"")
+            conn.close()
+            with self.assertRaises(ftplib.error_perm) as ctx:
+                ftp.getresp()
+            self.assertTrue(str(ctx.exception).startswith("550"), ctx.exception)
 
 
 class BundledClientTests(FtpTestCase):

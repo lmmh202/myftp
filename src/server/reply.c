@@ -9,56 +9,55 @@ void writeStrFd(int fd, const char *s) {
     }
 }
 
-/** Send a reply on the control connection and record it on stdout and in the logfile. */
-int sendReply(int connfd, int code, const char *msg) {
-    char sockLine[BUF_SIZE];
-    char outLine[BUF_SIZE];
-    char logLine[BUF_SIZE];
+/**
+ * Send one reply line, always ending in CRLF, and record it on stdout and in
+ * the logfile with an optional note.
+ */
+static int writeReply(int connfd, int code, const char *msg, const char *note) {
+    char line[MAX_REPLY_TEXT + 64];
+    size_t len = strlen(msg);
+    char *p;
 
-    snprintf(sockLine, sizeof(sockLine), "%d %s\r\n", code, msg);
-    snprintf(outLine, sizeof(outLine), "%d %s\n", code, msg);
-    snprintf(logLine, sizeof(logLine), "%d %s", code, msg);
+    if (len > MAX_REPLY_TEXT) {
+        len = MAX_REPLY_TEXT;
+        while (len > 0 && (msg[len] & 0xC0) == 0x80) {
+            len--;                   // do not cut a UTF-8 character in half
+        }
+    }
 
-    if (writeFull(connfd, sockLine, strlen(sockLine)) < 0) {
+    len = (size_t)snprintf(line, sizeof(line), "%d %.*s", code, (int)len, msg);
+    for (p = line; *p != '\0'; p++) {
+        if (*p == '\r' || *p == '\n') {
+            *p = '?';                // a name must not end the reply line early
+        }
+    }
+    memcpy(line + len, "\r\n", 3);
+    if (writeFull(connfd, line, len + 2) < 0) {
         return -1;
     }
-    writeStrFd(STDOUT_FILENO, outLine);
 
-    if (gSession.loggedIn) {
-        logClient(gSession.clientUser, logLine);
-    } else {
-        logClient("", logLine);
-    }
+    snprintf(line + len, sizeof(line) - len, "%s", note);
+    maskControl(line);
+    logClient(gSession.loggedIn ? gSession.clientUser : "", line);
+    len = strlen(line);
+    memcpy(line + len, "\n", 2);
+    writeStrFd(STDOUT_FILENO, line);
     return 0;
+}
+
+/** Send a reply on the control connection and record it on stdout and in the logfile. */
+int sendReply(int connfd, int code, const char *msg) {
+    return writeReply(connfd, code, msg, "");
 }
 
 /** Send a reply and add the byte count to the log entry of a completed transfer. */
 int sendReplyLogged(int connfd, int code, const char *msg, size_t xferBytes) {
-    char sockLine[BUF_SIZE];
-    char outLine[BUF_SIZE];
-    char logLine[BUF_SIZE];
-
-    snprintf(sockLine, sizeof(sockLine), "%d %s\r\n", code, msg);
-    snprintf(outLine, sizeof(outLine), "%d %s\n", code, msg);
+    char note[32] = "";
 
     if (xferBytes > 0 && code == 226) {
-        snprintf(logLine, sizeof(logLine), "%d %s | %zu bytes", code, msg,
-                 xferBytes);
-    } else {
-        snprintf(logLine, sizeof(logLine), "%d %s", code, msg);
+        snprintf(note, sizeof(note), " | %zu bytes", xferBytes);
     }
-
-    if (writeFull(connfd, sockLine, strlen(sockLine)) < 0) {
-        return -1;
-    }
-    writeStrFd(STDOUT_FILENO, outLine);
-
-    if (gSession.loggedIn) {
-        logClient(gSession.clientUser, logLine);
-    } else {
-        logClient("", logLine);
-    }
-    return 0;
+    return writeReply(connfd, code, msg, note);
 }
 
 /** Convert a long long integer to a decimal string. */

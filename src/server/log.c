@@ -38,6 +38,15 @@ void initLogPath(void) {
     }
 }
 
+/** Replace control bytes with '?', so a name cannot forge or garble output lines. */
+void maskControl(char *s) {
+    for (; *s != '\0'; s++) {
+        if ((unsigned char)*s < 0x20 || *s == 0x7f) {
+            *s = '?';
+        }
+    }
+}
+
 /** Append a server event line to the logfile. */
 void logEvent(const char *comment) {
     FILE *fp;
@@ -70,7 +79,7 @@ void logClient(const char *user, const char *comment) {
     FILE *fp;
     time_t now;
     char *ct;
-    char line[1024];
+    char line[1024];                 // a longer comment is cut, never its newline
 
     fp = fopen(gLogPath, "a");
     if (fp == NULL) {
@@ -88,14 +97,15 @@ void logClient(const char *user, const char *comment) {
     }
 
     if (user != NULL && user[0] != '\0') {
-        snprintf(line, sizeof(line), "%s [%s:%u] %s %s\n", ct, gSession.clientIp,
+        snprintf(line, sizeof(line), "%s [%s:%u] %s %s", ct, gSession.clientIp,
                  (unsigned)gSession.clientPort, user, comment);
     } else {
-        snprintf(line, sizeof(line), "%s [%s:%u]  %s\n", ct, gSession.clientIp,
+        snprintf(line, sizeof(line), "%s [%s:%u]  %s", ct, gSession.clientIp,
                  (unsigned)gSession.clientPort, comment);
     }
 
-    fputs(line, fp);
+    maskControl(line);
+    fprintf(fp, "%s\n", line);
     fclose(fp);
 }
 
@@ -114,13 +124,17 @@ void logSessionOut(void) {
     logClient(gSession.clientUser, comment);
 }
 
-/** Log a received FTP command before it is processed. */
-void logCmdLine(const char *line) {
-    if (strncmp(line, "PASS", 4) == 0) {
-        logClient("", "PASS ****");  // never write credentials to the log
-    } else if (gSession.loggedIn) {
-        logClient(gSession.clientUser, line);
+/**
+ * Log a received FTP command before it is processed. The password is masked by
+ * the parsed verb, also when a stray byte is stuck to it ("PASS\tsecret").
+ */
+void logCmdLine(const char *cmd, const char *arg) {
+    char line[MAX_CMD_LINE + 1];
+
+    if (strstr(cmd, "PASS") != NULL) {
+        snprintf(line, sizeof(line), "PASS ****");
     } else {
-        logClient("", line);
+        snprintf(line, sizeof(line), "%s%s%s", cmd, arg != NULL ? " " : "", arg != NULL ? arg : "");
     }
+    logClient(gSession.loggedIn ? gSession.clientUser : "", line);
 }

@@ -25,6 +25,8 @@
 #define BUF_SIZE 4096
 #define MAX_ENTRIES 1024
 #define PATH_LEN 512
+#define MAX_CMD_LINE 4096            // longest accepted command line, with CRLF
+#define MAX_REPLY_TEXT 900           // clients read reply lines into small buffers
 #define LIST_CAP 65536
 #define USER_NAME_LEN 64
 #define LOG_NAME "logfile"
@@ -79,8 +81,8 @@ void sigchldHandler(int signo);
 void sigintHandler(int signo);
 
 // session.c
-void parseLine(char *line, char **cmd, char **arg1, char **arg2);
-int dispatchFtpCmd(int connfd, char *cmd, char *arg1, char *arg2, const char *fullLine);
+void splitCmd(char *line, char **cmd, char **arg);
+int dispatchFtpCmd(int connfd, char *cmd, char *arg);
 void processClientSession(int connfd, const struct sockaddr_in *cliaddr);
 
 // auth.c
@@ -105,7 +107,8 @@ void initLogPath(void);
 void logEvent(const char *comment);
 void logClient(const char *user, const char *comment);
 void logSessionOut(void);
-void logCmdLine(const char *line);
+void logCmdLine(const char *cmd, const char *arg);
+void maskControl(char *s);
 
 // datachan.c
 void closeDataConn(void);
@@ -114,7 +117,7 @@ int attachDataConn(void);
 void setDataTimeout(int fd);
 int execPasv(int connfd, int extended, const char *arg);
 char *convertStrToAddr(char *str, unsigned int *port);
-int execPort(const char *line);
+int execPort(const char *arg);
 
 // transfer.c
 int execRest(int connfd, const char *arg);
@@ -130,7 +133,7 @@ void fillOwnerGroupNames(const struct stat *st, char *userBuf, size_t userBufSz,
 void formatLongListLine(const struct stat *st, const char *name, char *buf);
 int execNlst(char *option, const char *targetPath, const char *displayName);
 int execList(const char *targetPath, const char *displayName);
-int execDirListXfer(int connfd, char *option, char *path, int isList);
+int execDirListXfer(int connfd, char *arg, int isList);
 
 // fsops.c
 int execPwd(int connfd);

@@ -221,8 +221,34 @@ int execList(const char *targetPath, const char *displayName) {
     return execNlst("-al", targetPath, displayName);
 }
 
+/**
+ * Split "-al path" into flags and path. Only a first word made of 'a' and 'l'
+ * is a flag, whatever exists on disk; a file named "-al" is reached as "./-al".
+ */
+static char *parseListArg(char *arg, int *hidden, int *longFmt) {
+    size_t n;
+    char *p;
+
+    if (arg == NULL || arg[0] != '-') {
+        return arg;
+    }
+    n = 1 + strspn(arg + 1, "al");
+    if (n == 1 || (arg[n] != ' ' && arg[n] != '\0')) {
+        return arg;
+    }
+    for (p = arg + 1; p < arg + n; p++) {
+        *hidden |= *p == 'a';
+        *longFmt |= *p == 'l';
+    }
+    return arg[n] == ' ' ? arg + n + 1 : NULL;
+}
+
 /** Send an NLST or LIST listing over the data channel. */
-int execDirListXfer(int connfd, char *option, char *path, int isList) {
+int execDirListXfer(int connfd, char *arg, int isList) {
+    int hidden = 0;
+    int longFmt = 0;
+    char *path = parseListArg(arg, &hidden, &longFmt);
+    char *option = hidden ? (longFmt ? "-al" : "-a") : (longFmt ? "-l" : NULL);
     const char *errName;
     char targetPath[PATH_LEN];
     struct stat st;

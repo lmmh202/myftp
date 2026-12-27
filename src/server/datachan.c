@@ -185,22 +185,13 @@ char *convertStrToAddr(char *str, unsigned int *port) {
     char *tok;
     char *end;
     unsigned long field[6];
-    char *start;
     int i;
 
     strncpy(workBuf, str, sizeof(workBuf) - 1);
     workBuf[sizeof(workBuf) - 1] = '\0';
 
-    start = workBuf;
-    if (strncmp(start, "PORT", 4) == 0) {
-        start += 4;
-        while (*start == ' ' || *start == '\t') {
-            start++;
-        }
-    }
-
     tokCount = 0;
-    tok = strtok(start, ",");
+    tok = strtok(workBuf, ",");
     while (tok != NULL && tokCount < 8) {
         commaTok[tokCount++] = tok;
         tok = strtok(NULL, ",");
@@ -233,15 +224,15 @@ char *convertStrToAddr(char *str, unsigned int *port) {
  * for a malformed argument, PORT_REFUSED for a target other than the client
  * itself (FTP bounce, RFC 2577), or -1 if the connection fails.
  */
-int execPort(const char *line) {
+int execPort(const char *arg) {
     unsigned int dataPort;           // client data port from PORT h1,...,p1,p2
-    char *hostIp;                    // client IPv4 from PORT line
+    char *hostIp;                    // client IPv4 from the PORT argument
     struct sockaddr_in dataAddr;
     struct in_addr clientAddr;
     int datafd;                      // socket connected to client data port
     char work[BUF_SIZE];
 
-    strncpy(work, line, sizeof(work) - 1);
+    strncpy(work, arg, sizeof(work) - 1);
     work[sizeof(work) - 1] = '\0';
 
     hostIp = convertStrToAddr(work, &dataPort);

@@ -12,61 +12,68 @@ struct session gSession = {
     .transferType = 'I',
 };
 
-/** Split a command line into a command and up to two arguments. */
-void parseLine(char *line, char **cmd, char **arg1, char **arg2) {
+/**
+ * Split a command line into an uppercase verb and its argument. The argument
+ * is everything after one space (RFC 959), so names keep their own spaces.
+ */
+void splitCmd(char *line, char **cmd, char **arg) {
     char *p;
 
-    *cmd = NULL;
-    *arg1 = NULL;
-    *arg2 = NULL;
-
-    p = line;
-    while (*p != '\0') {
-        if (*p == '\n' || *p == '\r') {
-            *p = '\0';
-            break;
+    while (*line == ' ') {
+        line++;
+    }
+    *cmd = line;
+    for (p = line; *p != '\0' && *p != ' '; p++) {
+        if (*p >= 'a' && *p <= 'z') {
+            *p = (char)(*p - 'a' + 'A');
         }
-        p++;
     }
-
-    *cmd = strtok(line, " ");
-    if (*cmd == NULL) {
-        return;
+    *arg = NULL;
+    if (*p == ' ') {
+        *p++ = '\0';
+        *arg = (*p != '\0') ? p : NULL;
     }
+}
 
-    *arg1 = strtok(NULL, " ");
-    if (*arg1 == NULL) {
-        return;
+/** Drop the spaces around an argument that is not a name. Returns NULL if nothing is left. */
+static char *trimArg(char *arg) {
+    size_t len;
+
+    if (arg == NULL) {
+        return NULL;
     }
-
-    *arg2 = strtok(NULL, " ");
+    arg += strspn(arg, " ");
+    len = strlen(arg);
+    while (len > 0 && arg[len - 1] == ' ') {
+        arg[--len] = '\0';
+    }
+    return len > 0 ? arg : NULL;
 }
 
 /** Run the handler for one logged-in FTP command. */
-static int dispatchCmd(int connfd, char *cmd, char *arg1, char *arg2,
-                       const char *fullLine) {
+static int dispatchCmd(int connfd, char *cmd, char *arg) {
     if (strcmp(cmd, "PASV") == 0) {
         execPasv(connfd, 0, NULL);
         return 0;
     }
 
     if (strcmp(cmd, "EPSV") == 0) {
-        execPasv(connfd, 1, arg1);
+        execPasv(connfd, 1, trimArg(arg));
         return 0;
     }
 
     if (strcmp(cmd, "REST") == 0) {
-        execRest(connfd, arg1);
+        execRest(connfd, trimArg(arg));
         return 0;
     }
 
     if (strcmp(cmd, "SIZE") == 0) {
-        execSize(connfd, arg1);
+        execSize(connfd, arg);
         return 0;
     }
 
     if (strcmp(cmd, "MDTM") == 0) {
-        execMdtm(connfd, arg1);
+        execMdtm(connfd, arg);
         return 0;
     }
 
@@ -86,12 +93,12 @@ static int dispatchCmd(int connfd, char *cmd, char *arg1, char *arg2,
     }
 
     if (strcmp(cmd, "APPE") == 0) {
-        execStor(connfd, arg1, 1);
+        execStor(connfd, arg, 1);
         return 0;
     }
 
     if (strcmp(cmd, "PORT") == 0) {
-        int rc = execPort(fullLine);
+        int rc = execPort(arg != NULL ? arg : "");
 
         if (rc == 0) {
             sendReply(connfd, 200, "PORT command performed successfully.");
@@ -106,16 +113,12 @@ static int dispatchCmd(int connfd, char *cmd, char *arg1, char *arg2,
     }
 
     if (strcmp(cmd, "NLST") == 0) {
-        if (arg1 != NULL && arg1[0] == '-') {
-            execDirListXfer(connfd, arg1, arg2, 0);
-        } else {
-            execDirListXfer(connfd, NULL, arg1, 0);
-        }
+        execDirListXfer(connfd, arg, 0);
         return 0;
     }
 
     if (strcmp(cmd, "LIST") == 0) {
-        execDirListXfer(connfd, NULL, arg1, 1);
+        execDirListXfer(connfd, arg, 1);
         return 0;
     }
 
@@ -125,7 +128,7 @@ static int dispatchCmd(int connfd, char *cmd, char *arg1, char *arg2,
     }
 
     if (strcmp(cmd, "CWD") == 0) {
-        execCwd(connfd, arg1);
+        execCwd(connfd, arg);
         return 0;
     }
 
@@ -135,42 +138,42 @@ static int dispatchCmd(int connfd, char *cmd, char *arg1, char *arg2,
     }
 
     if (strcmp(cmd, "MKD") == 0) {
-        execMkd(connfd, arg1);
+        execMkd(connfd, arg);
         return 0;
     }
 
     if (strcmp(cmd, "DELE") == 0) {
-        execDele(connfd, arg1);
+        execDele(connfd, arg);
         return 0;
     }
 
     if (strcmp(cmd, "RMD") == 0) {
-        execRmd(connfd, arg1);
+        execRmd(connfd, arg);
         return 0;
     }
 
     if (strcmp(cmd, "RNFR") == 0) {
-        execRnfr(connfd, arg1);
+        execRnfr(connfd, arg);
         return 0;
     }
 
     if (strcmp(cmd, "RNTO") == 0) {
-        execRnto(connfd, arg1);
+        execRnto(connfd, arg);
         return 0;
     }
 
     if (strcmp(cmd, "TYPE") == 0) {
-        execType(connfd, arg1);
+        execType(connfd, trimArg(arg));
         return 0;
     }
 
     if (strcmp(cmd, "RETR") == 0) {
-        execRetr(connfd, arg1);
+        execRetr(connfd, arg);
         return 0;
     }
 
     if (strcmp(cmd, "STOR") == 0) {
-        execStor(connfd, arg1, 0);
+        execStor(connfd, arg, 0);
         return 0;
     }
 
@@ -185,14 +188,13 @@ static int dispatchCmd(int connfd, char *cmd, char *arg1, char *arg2,
 }
 
 /** Dispatch a command received after login and clear single-use transfer state. */
-int dispatchFtpCmd(int connfd, char *cmd, char *arg1, char *arg2,
-                   const char *fullLine) {
+int dispatchFtpCmd(int connfd, char *cmd, char *arg) {
     int isXfer = strcmp(cmd, "RETR") == 0 || strcmp(cmd, "STOR") == 0 ||
                  strcmp(cmd, "APPE") == 0 || strcmp(cmd, "NLST") == 0 ||
                  strcmp(cmd, "LIST") == 0;
     int keepsRest = strcmp(cmd, "REST") == 0 || strcmp(cmd, "PORT") == 0 ||
                     strcmp(cmd, "PASV") == 0 || strcmp(cmd, "EPSV") == 0;
-    int rc = dispatchCmd(connfd, cmd, arg1, arg2, fullLine);
+    int rc = dispatchCmd(connfd, cmd, arg);
 
     if (isXfer) {
         closeDataConn();             // data channels are single-use, even on 550
@@ -223,17 +225,47 @@ static int readCommand(int connfd, char *buf, size_t len) {
     return (int)read(connfd, buf, len);
 }
 
+/** Answer a line that is not run. Like any other command, it clears the REST offset. */
+static void rejectLine(int connfd, int code, const char *msg) {
+    gSession.restOffset = 0;
+    sendReply(connfd, code, msg);
+}
+
+/** Check, log and run one command line, given without its LF. Returns 1 to end the session. */
+static int runLine(int connfd, char *line, size_t len, int *authDone) {
+    char *cmd;
+    char *arg;
+    int rc;
+
+    if (len > 0 && line[len - 1] == '\r') {
+        len--;
+    }
+    if (memchr(line, '\0', len) != NULL || memchr(line, '\r', len) != NULL) {
+        rejectLine(connfd, 501, "NUL and CR are not allowed in a command.");
+        return 0;
+    }
+    line[len] = '\0';
+    splitCmd(line, &cmd, &arg);
+    if (cmd[0] == '\0') {
+        return 0;
+    }
+    logCmdLine(cmd, arg);
+    if (*authDone) {
+        return dispatchFtpCmd(connfd, cmd, arg) == 1;
+    }
+    rc = handleAuthCmd(connfd, cmd, arg);
+    *authDone = rc == 1;
+    return rc < 0;
+}
+
 /** Run one client session from the access check through the command loop. */
 void processClientSession(int connfd, const struct sockaddr_in *cliaddr) {
-    char readBuf[BUF_SIZE * 4];      // sliding buffer; may hold partial FTP line
-    char lineBuf[BUF_SIZE];
-    char *cmd;
-    char *arg1;
-    char *arg2;
+    char buf[MAX_CMD_LINE];          // received bytes; starts at a line boundary
+    size_t bufLen = 0;
+    size_t start;
+    int discarding = 0;              // 1 while skipping the rest of an overlong line
     int nRead;
-    int bufLen;                      // valid bytes in readBuf
-    int i;
-    int lineStart;                   // readBuf index where current line starts
+    char *lf;
     char welcome[512];
     char msg[BUF_SIZE];
     int authDone;                    // 1 after 230 logged in
@@ -270,71 +302,27 @@ void processClientSession(int connfd, const struct sockaddr_in *cliaddr) {
     sendReply(connfd, 220, msg);
 
     authDone = 0;
-    bufLen = 0;
-    lineStart = 0;
     quitSession = 0;
 
     while (!quitSession &&
-           (nRead = readCommand(connfd, readBuf + bufLen,
-                                sizeof(readBuf) - bufLen - 1)) > 0) {
-        bufLen += nRead;
-        readBuf[bufLen] = '\0';
-
-        i = lineStart;
-        while (i < bufLen) {
-            if (readBuf[i] == '\n') {
-                int lineLen = i - lineStart;
-
-                if (lineLen >= (int)(sizeof(lineBuf) - 1)) {
-                    lineLen = (int)sizeof(lineBuf) - 2;
-                }
-
-                memset(lineBuf, 0, sizeof(lineBuf));
-                memcpy(lineBuf, readBuf + lineStart, (size_t)lineLen);
-                lineBuf[lineLen] = '\0';
-
-                char *crp = lineBuf;
-                while (*crp != '\0') {
-                    if (*crp == '\r') {
-                        *crp = '\0';
-                        break;
-                    }
-                        crp++;
-                }
-                
-                logCmdLine(lineBuf);
-
-                char cmdLine[BUF_SIZE];
-                strncpy(cmdLine, lineBuf, sizeof(cmdLine) - 1);
-                cmdLine[sizeof(cmdLine) - 1] = '\0';
-                parseLine(lineBuf, &cmd, &arg1, &arg2);
-
-                if (cmd != NULL && strlen(cmd) > 0) {
-                    if (!authDone) {
-                        int ar = handleAuthCmd(connfd, cmd, arg1);
-                        if (ar < 0) {
-                            quitSession = 1;
-                        } else if (ar == 1) {
-                            authDone = 1;
-                        }
-                    } else {
-                        if (dispatchFtpCmd(connfd, cmd, arg1, arg2, cmdLine) == 1) {
-                            quitSession = 1;
-                        }
-                    }
-                }
-                lineStart = i + 1;
+           (nRead = readCommand(connfd, buf + bufLen, sizeof(buf) - bufLen)) > 0) {
+        bufLen += (size_t)nRead;
+        start = 0;
+        while (!quitSession && (lf = memchr(buf + start, '\n', bufLen - start)) != NULL) {
+            if (discarding) {
+                rejectLine(connfd, 500, "Command line too long.");
+                discarding = 0;
+            } else {
+                quitSession = runLine(connfd, buf + start, (size_t)(lf - buf) - start, &authDone);
             }
-            i++;
+            start = (size_t)(lf - buf) + 1;
         }
-
-        if (lineStart > 0) {
-            bufLen -= lineStart;
-            if (bufLen > 0) {
-                memmove(readBuf, readBuf + lineStart, (size_t)bufLen);
-            }
-            readBuf[bufLen] = '\0';
-            lineStart = 0;
+        bufLen -= start;
+        memmove(buf, buf + start, bufLen);
+        // A full buffer without LF is an overlong line: never run a part of it.
+        if (discarding || bufLen == sizeof(buf)) {
+            discarding = 1;
+            bufLen = 0;
         }
     }
 

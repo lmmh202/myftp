@@ -37,7 +37,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 - The server `fork`s per connection, and each child handles one session. Per-session state lives in the single `gSession` (`struct session` in `src/server/session.h`); because each session is its own process, there is no locking. Only `gListenfd` and `gLogPath` are process-wide.
 - The parent (`main.c`) tracks live sessions in a table freed by the `SIGCHLD` handler and refuses connections over `MYFTP_MAX_CLIENTS`/`MYFTP_MAX_PER_IP` with `421`; touch that table only with `SIGCHLD` blocked. Sessions close after `MYFTP_IDLE_TIMEOUT` without a command, and data sockets fail after `MYFTP_DATA_TIMEOUT` without progress.
-- Commands flow from `processClientSession` (`session.c`, line-based reads) to `handleAuthCmd` (`auth.c`) before login or `dispatchFtpCmd` (`session.c`) after login, then to the `exec*` functions in the per-area modules.
+- Commands flow from `processClientSession` (`session.c`, line-based reads) through `runLine`, which checks, splits (`splitCmd`) and logs one line, to `handleAuthCmd` (`auth.c`) before login or `dispatchFtpCmd` (`session.c`) after login, then to the `exec*` functions in the per-area modules.
 - `passwd`, `access.txt`, and `motd` are read from the directory the server is started in. `MYFTP_ROOT` (or the start directory if unset) becomes the session root at login. With `MYFTP_SANDBOX` set, `sandbox.c` instead copies `MYFTP_ROOT` into a per-session directory that becomes the root, enforces `MYFTP_QUOTA` and an entry limit on `STOR`/`APPE`/`MKD`, and at logout leaves a `<sandbox>.ended` marker holding the deletion time; the parent's `sweepSandboxes` (run before each `poll` on the listen socket) deletes ended sandboxes after `MYFTP_SANDBOX_GRACE` seconds or beyond `MYFTP_SANDBOX_MAX_ENDED`. `logfile` is written next to the `srv` binary unless `MYFTP_LOG` names another path.
 
 ### Web view
@@ -60,6 +60,9 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 ## Protocol behavior rules
 
 - Unimplemented commands must get a `502` reply. Without a reply, clients hang.
+- The argument is everything after one space, byte for byte; never split or trim it, except with `trimArg` for arguments that are not names (`TYPE`, `REST`, `EPSV`). The verb is uppercased first, and `logCmdLine` masks the password by that verb.
+- A line over `MAX_CMD_LINE` gets one `500` and a line with NUL or a stray CR gets `501`; no part of either is run.
+- Send replies with `sendReply`: it caps the text so the CRLF always fits, and masks control bytes in the log. `257` replies quote the path with `quotePath`.
 - The `REST` offset survives `PORT`/`PASV`/`EPSV` and is cleared by any other command. The logic is `keepsRest` in `dispatchFtpCmd`.
 - `NLST` sends one name per line, per the RFC. Standard clients depend on this, so do not output multiple columns.
 - Every client-supplied path must go through `resolvePath` (`path.c`) before touching the file system: `PATH_FOLLOW` for reading or entering an existing path, `PATH_ENTRY` for creating, deleting or renaming the entry itself. Paths are virtual: `/` is the session root, `..` at the root stays there, and `PWD` never shows the real path.

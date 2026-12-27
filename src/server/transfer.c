@@ -165,6 +165,12 @@ int execRetr(int connfd, char *fileName) {
         }
     }
 
+    if (n < 0) {                     // the file could not be read to its end
+        close(fd);
+        closeDataConn();
+        return sendReply(connfd, 550, "Failed transmission.");
+    }
+
     if (gSession.transferType == 'A' && prevCr) {
         if (xferWriteByte(gSession.dataConnfd, '\r', &total) < 0) {
             close(fd);
