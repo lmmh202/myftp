@@ -8,11 +8,12 @@ uploaded content as anything but plain text or an attachment.
 import json
 import os
 import re
+import signal
 import socketserver
 import stat
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 SESSIONS = os.environ.get("MYFTP_SANDBOX", "/sessions")
 QUOTA = int(os.environ.get("MYFTP_QUOTA", "0") or 0) or 10 * 1024 * 1024
@@ -55,15 +56,27 @@ def resolve_file(base, rel):
         path = os.path.join(path, part)
         try:
             mode = os.lstat(path).st_mode
-        except OSError:
+        except (OSError, ValueError):  # ValueError: a NUL byte in the name
             return None
         if stat.S_ISLNK(mode):
             return None
     return path if stat.S_ISREG(mode) else None
 
 
-def list_sandbox(base):
-    """List the files and directories of a sandbox, without following links."""
+def content_disposition(name):
+    """Return an attachment header with the full name (RFC 6266) and an ASCII fallback."""
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "download"
+    # filename* must be valid UTF-8, so undecodable bytes become U+FFFD.
+    utf8_name = quote(os.fsencode(name).decode("utf-8", "replace"), safe="")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
+
+
+def list_sandbox(base, raw_url):
+    """List the files and directories of a sandbox, without following links.
+
+    Each file carries its URL under raw_url. It is built here from the bytes of the
+    name because a browser cannot percent-encode a name that is not valid UTF-8.
+    """
     entries = []
     used = 0
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
@@ -78,8 +91,10 @@ def list_sandbox(base):
             is_dir = stat.S_ISDIR(st.st_mode)
             if not is_dir:
                 used += st.st_size
+            path = os.path.relpath(full, base).replace(os.sep, "/")
             entries.append({
-                "path": os.path.relpath(full, base).replace(os.sep, "/"),
+                "path": path,
+                "url": None if is_dir else raw_url + quote(os.fsencode(path)),
                 "dir": is_dir,
                 "size": 0 if is_dir else st.st_size,
                 "mtime": int(st.st_mtime),
@@ -147,9 +162,9 @@ class Handler(BaseHTTPRequestHandler):
         if m.group(2) == "/files":
             if not os.path.isdir(base):
                 return self.send_json(404, {"active": False})
-            return self.send_json(200, list_sandbox(base))
+            return self.send_json(200, list_sandbox(base, f"/s/{m.group(1)}/raw/"))
 
-        path = resolve_file(base, unquote(m.group(3)))
+        path = resolve_file(base, unquote(m.group(3), errors="surrogateescape"))
         if path is None:
             return self.not_found()
         name = os.path.basename(path)
@@ -164,9 +179,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, data[:PREVIEW_LIMIT], "text/plain; charset=utf-8",
                                  {"X-Truncated": "1" if truncated else "0"})
             data = f.read()
-        ascii_name = re.sub(r'[^A-Za-z0-9._-]', "_", name) or "download"
         self.send(200, data, "application/octet-stream",
-                  {"Content-Disposition": f'attachment; filename="{ascii_name}"'})
+                  {"Content-Disposition": content_disposition(name)})
 
 
 class Server(ThreadingHTTPServer):
@@ -181,6 +195,8 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
+    # As PID 1 in a container, a process ignores SIGTERM unless it installs a handler.
+    signal.signal(signal.SIGTERM, lambda signo, frame: sys.exit(0))
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080  # 0 lets the OS choose
     server = Server(("0.0.0.0", port), Handler)
     sys.stderr.write(f"myftp-web listening on :{server.server_address[1]}, sandboxes in {SESSIONS}\n")

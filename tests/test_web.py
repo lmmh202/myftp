@@ -4,6 +4,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from urllib.parse import unquote_to_bytes
 
 from test_ftp import HOST, PAYLOAD, ROOT, FtpTestCase, child_pids
 
@@ -108,6 +110,40 @@ class ViewerTests(ViewerMixin, unittest.TestCase):
         self.assertTrue(headers["Content-Disposition"].startswith("attachment"))
         self.assertEqual(body, b"<script>alert(1)</script>")
 
+    def listed(self, path):
+        data = json.loads(self.get(f"/s/{TOKEN}/files")[2])
+        return next(e for e in data["entries"] if e["path"] == path)
+
+    def test_listed_urls_and_download_names(self):
+        for name in ("한글 이름.txt", ' two  spaces "q" .txt', "100%25 #1?.txt", "a;b='c'\n.txt"):
+            with self.subTest(name=name):
+                path = os.path.join(self.box, "docs", name)
+                with open(path, "w") as f:
+                    f.write(name)
+                url = self.listed(f"docs/{name}")["url"]
+                self.assertTrue(url.startswith(f"/s/{TOKEN}/raw/docs/"), url)
+                status, headers, body = self.get(url)
+                self.assertEqual((status, body), (200, name.encode()))
+                self.assertEqual(self.get(url + "?preview=1")[2], name.encode())
+                m = re.fullmatch(r"attachment; filename=\"[A-Za-z0-9._-]+\"; filename\*=UTF-8''([A-Za-z0-9._~%-]+)",
+                                 headers["Content-Disposition"])
+                self.assertIsNotNone(m, headers["Content-Disposition"])
+                self.assertEqual(unquote_to_bytes(m.group(1)).decode(), name)
+        self.assertIsNone(self.listed("docs")["url"])
+
+    def test_name_that_is_not_utf8(self):
+        raw = b"caf\xe9 \xff.txt"
+        try:
+            with open(os.path.join(os.fsencode(self.box), raw), "w") as f:
+                f.write("latin")
+        except OSError:
+            self.skipTest("this file system only takes UTF-8 names")
+        url = self.listed(os.fsdecode(raw))["url"]
+        self.assertEqual(url, f"/s/{TOKEN}/raw/caf%E9%20%FF.txt")
+        status, headers, body = self.get(url)
+        self.assertEqual((status, body), (200, b"latin"))
+        self.assertTrue(headers["Content-Disposition"].endswith("''caf%EF%BF%BD%20%EF%BF%BD.txt"))
+
     def test_preview_is_plain_text_and_truncated(self):
         status, headers, body = self.get(f"/s/{TOKEN}/raw/docs/page.html?preview=1")
         self.assertEqual(status, 200)
@@ -118,7 +154,7 @@ class ViewerTests(ViewerMixin, unittest.TestCase):
 
     def test_refuses_escapes(self):
         for rel in ("../secret.txt", "%2e%2e/secret.txt", "docs/../../secret.txt",
-                    "leak.txt", "docs", "/etc/passwd", "nope.txt"):
+                    "leak.txt", "docs", "/etc/passwd", "nope.txt", "nul%00.txt"):
             status, _, body = self.get(f"/s/{TOKEN}/raw/{rel}")
             self.assertEqual(status, 404, rel)
             self.assertNotIn(b"outside", body)
@@ -137,6 +173,15 @@ class ViewerTests(ViewerMixin, unittest.TestCase):
         self.assertFalse(data["active"])
         self.assertEqual(data["expiresAt"], 1_800_000_600)
         self.assertEqual(len(data["entries"]), 4)
+
+    def test_sigterm_stops_the_viewer(self):
+        # Exit status 0 rather than -SIGTERM proves the handler, which PID 1 in a container needs.
+        with socket.create_connection((HOST, self.web_port), 5) as stalled:
+            stalled.sendall(b"GET / HTTP/1.1\r\n")  # an unfinished request must not hold it up
+            self.get("/")
+            self.viewer.terminate()
+            self.assertEqual(self.viewer.wait(5), 0)
+        self.assertNotIn("Traceback", self.read_viewer_log())
 
     def test_access_log_has_no_token(self):
         self.get(f"/s/{TOKEN}/files")

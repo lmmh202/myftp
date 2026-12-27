@@ -6,15 +6,16 @@ int gSockfd = -1;                    // control connection to server
 char gTransferType = 'I';            // 'I' binary, 'A' ascii
 int gPassive = 1;                    // 1 PASV, 0 PORT data channel
 char gLastReply[BUF_SIZE];           // most recent control reply line
+int gAbandonedXfer = 0;              // 1 while the replies of a given-up transfer may still come
 volatile sig_atomic_t gSigint = 0;   // set by SIGINT handler
 
-/** Read one newline-terminated line from fd. */
+/** Read one line from fd, keeping at most cap - 1 bytes and dropping the rest of a longer line. */
 int readLine(int fd, char *buf, size_t cap) {
     size_t i = 0;
     char ch;
     ssize_t n;
 
-    while (i < cap - 1) {
+    while (1) {
         n = read(fd, &ch, 1);
         if (n < 0) {
             return -1;
@@ -32,7 +33,9 @@ int readLine(int fd, char *buf, size_t cap) {
             buf[i] = '\0';
             return (int)i;
         }
-        buf[i++] = ch;
+        if (i < cap - 1) {
+            buf[i++] = ch;
+        }
     }
     buf[i] = '\0';
     return (int)i;
@@ -76,114 +79,125 @@ void printReplyLine(const char *line) {
     writeStr("\n");
 }
 
+/** Read one reply into gLastReply and print it. Returns its code, or -1. */
+int readReplyCode(void) {
+    if (readReply(gSockfd, gLastReply, sizeof(gLastReply)) < 0) {
+        return -1;
+    }
+    printReplyLine(gLastReply);
+    return getReplyCode(gLastReply);
+}
+
+/**
+ * Build "verb arg\r\n", or "verb\r\n" when arg is NULL. The argument is sent
+ * byte for byte, so one that is empty, holds a line break or does not fit in a
+ * command line is reported and refused. Returns 0 or -1.
+ */
+int formatFtpLine(char *out, size_t cap, const char *verb, const char *arg) {
+    int n;
+
+    if (arg != NULL && arg[0] == '\0') {
+        writeError("Error: argument is empty\n");
+        return -1;
+    }
+    if (arg != NULL && strpbrk(arg, "\r\n") != NULL) {
+        writeError("Error: argument contains a line break\n");
+        return -1;
+    }
+    n = snprintf(out, cap, "%s%s%s\r\n", verb, (arg != NULL) ? " " : "", (arg != NULL) ? arg : "");
+    if (n < 0 || (size_t)n >= cap) {
+        writeError("Error: argument is too long\n");
+        return -1;
+    }
+    return 0;
+}
+
+/** Echo an FTP command and send it, leaving its reply to the caller. */
+int startFtpLine(const char *line) {
+    if (writeFull(STDOUT_FILENO, line, strcspn(line, "\r\n")) == 0) {
+        writeStr("\n");
+    }
+    return writeFull(gSockfd, line, strlen(line));
+}
+
 /** Echo an FTP command, send it on the control connection, and print one reply. */
 int sendFtpLine(const char *line) {
-    char echoBuf[BUF_SIZE + 300];   // avoid gcc warning
-    char lineBuf[BUF_SIZE];
-    char stripped[BUF_SIZE];
-    size_t len;
-    size_t i;
-
-    len = strlen(line);
-    strncpy(stripped, line, sizeof(stripped) - 1);
-    stripped[sizeof(stripped) - 1] = '\0';
-    i = strlen(stripped);
-    while (i > 0 && (stripped[i - 1] == '\n' || stripped[i - 1] == '\r')) {
-        stripped[i - 1] = '\0';
-        i--;
-    }
-
-    snprintf(echoBuf, sizeof(echoBuf), "%s\n", stripped);
-    writeStr(echoBuf);
-
-    if (writeFull(gSockfd, line, len) < 0) {
+    if (startFtpLine(line) < 0) {
         return -1;
     }
-
-    if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
-        return -1;
-    }
-    printReplyLine(lineBuf);
-    snprintf(gLastReply, sizeof(gLastReply), "%s", lineBuf);
-    return getReplyCode(lineBuf);
+    return readReplyCode();
 }
 
 /**
  * Log in with USER and PASS. A user or password given on the command line is
  * used once instead of prompting; if that login fails, the client gives up.
+ * At the prompt a refused login starts over from the name, because the server
+ * may not say which of the two was wrong.
  */
 int ftpLogin(const char *user, const char *pass) {
-    char nameBuf[BUF_SIZE];
-    char passBuf[BUF_SIZE];
-    char lineBuf[BUF_SIZE];
-    char sendBuf[BUF_SIZE + 300];
-    char echoBuf[BUF_SIZE + 300];
+    char line[FTP_LINE_CAP];
+    char *input = NULL;              // typed name or password, owned by getline
+    size_t inputCap = 0;
+    const char *arg;
+    int result = -1;
+    int rc;
     int code;                        // 331 / 430 / 230 / 530
 
     while (1) {
-        if (user != NULL) {
-            snprintf(nameBuf, sizeof(nameBuf), "%s", user);
-        } else {
+        arg = user;
+        if (user == NULL) {
             writeStr("Name : ");
-            if (fgets(nameBuf, (int)sizeof(nameBuf), stdin) == NULL) {
-                return -1;
+            if ((rc = readInput(&input, &inputCap)) < 0) {
+                break;
             }
-            stripNewline(nameBuf);
+            if (rc == 0) {
+                continue;
+            }
+            arg = input;
         }
-
-        snprintf(echoBuf, sizeof(echoBuf), "USER %s\n", nameBuf);
-        writeStr(echoBuf);
-        snprintf(sendBuf, sizeof(sendBuf), "USER %s\n", nameBuf);
-        if (writeFull(gSockfd, sendBuf, strlen(sendBuf)) < 0) {
-            return -1;
+        if (formatFtpLine(line, sizeof(line), "USER", arg) < 0) {
+            if (user != NULL) {
+                break;
+            }
+            continue;
         }
-
-        if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
-            return -1;
-        }
-        printReplyLine(lineBuf);
-        code = getReplyCode(lineBuf);
-
-        if (code == 530 || (user != NULL && code != 331)) {
-            return -1;
+        code = sendFtpLine(line);
+        if (code < 0 || code == 530 || (user != NULL && code != 331)) {
+            break;
         }
         if (code != 331) {
             continue;
         }
 
-        while (1) {
-            if (pass != NULL) {
-                snprintf(passBuf, sizeof(passBuf), "%s", pass);
-            } else {
-                writeStr("Password: ");
-                if (fgets(passBuf, (int)sizeof(passBuf), stdin) == NULL) {
-                    return -1;
-                }
-                stripNewline(passBuf);
+        arg = pass;
+        if (pass == NULL) {
+            writeStr("Password: ");
+            if ((rc = readInput(&input, &inputCap)) < 0) {
+                break;
             }
-
-            writeStr("PASS ********\n");
-            snprintf(sendBuf, sizeof(sendBuf), "PASS %s\n", passBuf);
-            if (writeFull(gSockfd, sendBuf, strlen(sendBuf)) < 0) {
-                return -1;
+            arg = (rc == 0) ? NULL : input;
+        }
+        // An empty password is sent as PASS without an argument.
+        if (formatFtpLine(line, sizeof(line), "PASS",
+                          (arg != NULL && arg[0] != '\0') ? arg : NULL) < 0) {
+            if (user != NULL) {
+                break;
             }
-
-            if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
-                return -1;
-            }
-            printReplyLine(lineBuf);
-            code = getReplyCode(lineBuf);
-
-            if (code == 230) {
-                return 0;
-            }
-            if (code == 530 || pass != NULL || user != NULL) {
-                return -1;
-            }
-            if (code == 430) {
-                continue;
-            }
+            continue;
+        }
+        writeStr("PASS ********\n");
+        if (writeFull(gSockfd, line, strlen(line)) < 0) {
+            break;
+        }
+        code = readReplyCode();
+        if (code == 230) {
+            result = 0;
+            break;
+        }
+        if (code < 0 || code == 530 || user != NULL) {
             break;
         }
     }
+    free(input);
+    return result;
 }

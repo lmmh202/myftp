@@ -16,9 +16,8 @@ char *convertAddrToStr(unsigned long ipAddr, unsigned int port) {
     return addrBuf;
 }
 
-/** Bind the listening socket to a randomly chosen data port. */
-unsigned short pickDataPort(int listenfd) {
-    struct sockaddr_in dataAddr;
+/** Bind the listening socket to a randomly chosen data port on addr. */
+unsigned short pickDataPort(int listenfd, struct sockaddr_in *addr) {
     unsigned short port;
     int attempt;
 
@@ -27,13 +26,8 @@ unsigned short pickDataPort(int listenfd) {
     for (attempt = 0; attempt < DATA_PORT_TRIES; attempt++) {
         port = (unsigned short)(DATA_PORT_MIN +
                                 (rand() % (DATA_PORT_MAX - DATA_PORT_MIN + 1)));
-
-        memset(&dataAddr, 0, sizeof(dataAddr));
-        dataAddr.sin_family = PF_INET;
-        dataAddr.sin_addr.s_addr = htonl(INADDR_ANY);
-        dataAddr.sin_port = htons(port);
-
-        if (bind(listenfd, (struct sockaddr *)&dataAddr, sizeof(dataAddr)) == 0) {
+        addr->sin_port = htons(port);
+        if (bind(listenfd, (struct sockaddr *)addr, sizeof(*addr)) == 0) {
             return port;
         }
         if (errno != EADDRINUSE) {
@@ -43,70 +37,124 @@ unsigned short pickDataPort(int listenfd) {
     return 0;
 }
 
-/** Set up an active-mode data channel with PORT. */
-int setupDataPort(void) {
-    int dataListenfd;                // local listen socket (PORT active mode)
-    int dataConnfd;                  // accepted connection from server
-    struct sockaddr_in localAddr;
-    socklen_t localLen;
-    unsigned long ipAddr;            // local IP sent in PORT command
-    unsigned short dataPort;         // local port in [DATA_PORT_MIN, DATA_PORT_MAX]
-    char *hostPort;                  // "h1,h2,h3,h4,p1,p2" for PORT line
-    char portLine[BUF_SIZE];
-    char lineBuf[BUF_SIZE];
-    int code;
+/**
+ * Active mode, before the transfer command: listen on the control connection's
+ * local address and announce it with PORT. Returns the listening socket or -1.
+ */
+int listenDataPort(void) {
+    struct sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    unsigned short port;             // in [DATA_PORT_MIN, DATA_PORT_MAX]
+    char line[FTP_LINE_CAP];
+    int fd;
 
-    dataListenfd = socket(PF_INET, SOCK_STREAM, 0);
-    if (dataListenfd < 0) {
+    if (getsockname(gSockfd, (struct sockaddr *)&addr, &len) < 0) {
+        return -1;
+    }
+    fd = socket(addr.sin_family, SOCK_STREAM, 0);
+    if (fd < 0) {
         return -1;
     }
 
-    dataPort = pickDataPort(dataListenfd);
-    if (dataPort == 0) {
-        close(dataListenfd);
+    // Non-blocking, so a connection that is gone by the time of accept cannot hang the client.
+    port = pickDataPort(fd, &addr);
+    if (port == 0 || listen(fd, 1) < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0 ||
+        formatFtpLine(line, sizeof(line), "PORT",
+                      convertAddrToStr((unsigned long)addr.sin_addr.s_addr, port)) < 0 ||
+        sendFtpLine(line) != 200) {
+        close(fd);
         return -1;
     }
+    return fd;
+}
 
-    if (listen(dataListenfd, 1) < 0) {
-        close(dataListenfd);
-        return -1;
+/** Return whether an address belongs to the host at the other end of the control connection. */
+static int isServerHost(const struct sockaddr_storage *peer) {
+    struct sockaddr_storage server;
+    socklen_t len = sizeof(server);
+
+    return getpeername(gSockfd, (struct sockaddr *)&server, &len) == 0 &&
+           peer->ss_family == AF_INET && server.ss_family == AF_INET &&
+           ((const struct sockaddr_in *)peer)->sin_addr.s_addr ==
+               ((const struct sockaddr_in *)&server)->sin_addr.s_addr;
+}
+
+/** Milliseconds on a clock that never jumps. */
+static long long nowMs(void) {
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/**
+ * Active mode, after the transfer command: wait for the server to connect.
+ * Some servers connect at PORT, some after the command, and some only answer
+ * with an error, so the control connection is watched too. *code is set to the
+ * last reply read, or left at 0 if there was none. Returns the data socket, or
+ * -1 on a final reply, a lost control connection, SIGINT or ACCEPT_TIMEOUT_MS.
+ */
+int acceptDataConn(int listenfd, int *code) {
+    struct pollfd pfds[2];
+    struct sockaddr_storage peer;
+    socklen_t len;
+    long long deadline = nowMs() + ACCEPT_TIMEOUT_MS;
+    long long left;
+    int fd;
+    int n;
+
+    pfds[0].fd = listenfd;
+    pfds[0].events = POLLIN;
+    pfds[1].fd = gSockfd;
+    pfds[1].events = POLLIN;
+    while (!gSigint) {
+        left = deadline - nowMs();
+        n = poll(pfds, 2, left > 0 ? (int)left : 0);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            writeError("Error: the server opened no data connection\n");
+            gAbandonedXfer = 1;
+            return -1;
+        }
+        if (pfds[0].revents != 0) {
+            memset(&peer, 0, sizeof(peer)); // BSD may leave it unset if the peer is already gone
+            len = sizeof(peer);
+            fd = accept(listenfd, (struct sockaddr *)&peer, &len);
+            if (fd >= 0 && isServerHost(&peer) && fcntl(fd, F_SETFL, 0) == 0) {
+                return fd;           // blocking again: BSD passes O_NONBLOCK on
+            }
+            if (fd >= 0) {
+                writeError("Ignored a data connection that is not from the server.\n");
+                close(fd);
+            }
+        } else if (pfds[1].revents != 0) {
+            *code = readReplyCode();
+            if (*code / 100 != 1) {
+                return -1;
+            }
+        }
     }
+    return -1;
+}
 
-    localLen = sizeof(localAddr);
-    if (getsockname(gSockfd, (struct sockaddr *)&localAddr, &localLen) < 0) {
-        close(dataListenfd);
-        return -1;
+/**
+ * Send PASV and return its reply code. After a transfer that was given up, the
+ * server may answer that one first, with at most one final reply; skip it. A
+ * 50x reply is about the command itself, so it can only be meant for PASV.
+ */
+static int requestPassive(void) {
+    int code = sendFtpLine("PASV\r\n");
+
+    while (gAbandonedXfer && code > 0 && code != 227 && code / 10 != 50) {
+        if (code >= 200) {
+            gAbandonedXfer = 0;
+        }
+        code = readReplyCode();
     }
-    ipAddr = (unsigned long)localAddr.sin_addr.s_addr;
-
-    hostPort = convertAddrToStr(ipAddr, (unsigned int)dataPort);
-    snprintf(portLine, sizeof(portLine), "PORT %s\n", hostPort);
-
-    snprintf(lineBuf, sizeof(lineBuf), "PORT %s\n", hostPort);
-    writeStr(lineBuf);
-    if (writeFull(gSockfd, portLine, strlen(portLine)) < 0) {
-        close(dataListenfd);
-        return -1;
-    }
-
-    if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
-        close(dataListenfd);
-        return -1;
-    }
-    printReplyLine(lineBuf);
-    code = getReplyCode(lineBuf);
-    if (code != 200) {
-        close(dataListenfd);
-        return -1;
-    }
-
-    dataConnfd = accept(dataListenfd, NULL, NULL);
-    close(dataListenfd);
-    if (dataConnfd < 0) {
-        return -1;
-    }
-
-    return dataConnfd;
+    gAbandonedXfer = 0;
+    return code;
 }
 
 /**
@@ -120,7 +168,7 @@ int setupDataPassive(void) {
     const char *paren;
     int fd;
 
-    if (sendFtpLine("PASV\n") != 227) {
+    if (requestPassive() != 227) {
         return -1;
     }
     paren = strchr(gLastReply, '(');

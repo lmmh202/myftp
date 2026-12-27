@@ -12,20 +12,16 @@ function formatSize(n) {
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
-function rawUrl(path) {
-  return `${base}/raw/${path.split("/").map(encodeURIComponent).join("/")}`;
-}
-
 function setStatus(text, cls) {
   const el = $("status");
   el.textContent = text;
   el.className = `pill ${cls}`;
 }
 
-async function preview(path) {
-  const res = await fetch(`${rawUrl(path)}?preview=1`, { cache: "no-store" });
+async function preview(entry) {
+  const res = await fetch(`${entry.url}?preview=1`, { cache: "no-store" });
   $("preview").hidden = false;
-  $("preview-name").textContent = path;
+  $("preview-name").textContent = entry.path;
   if (!res.ok) {
     $("preview-body").textContent = "파일을 읽을 수 없습니다.";
     $("preview-note").hidden = true;
@@ -73,9 +69,9 @@ function render(data) {
       const view = document.createElement("button");
       view.type = "button";
       view.textContent = "미리보기";
-      view.addEventListener("click", () => preview(e.path));
+      view.addEventListener("click", () => preview(e));
       const down = document.createElement("a");
-      down.href = rawUrl(e.path);
+      down.href = e.url;
       down.textContent = "다운로드";
       down.rel = "noreferrer";
       actions.append(view, down);

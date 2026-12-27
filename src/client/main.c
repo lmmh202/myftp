@@ -14,7 +14,7 @@ void cleanupSendQuit(void) {
 
     if (gSockfd >= 0) {
         writeStr("QUIT\n");
-        writeFull(gSockfd, "QUIT\n", 5);
+        writeFull(gSockfd, "QUIT\r\n", 6);
         if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) >= 0) {
             printReplyLine(lineBuf);
         }
@@ -79,7 +79,7 @@ static int waitForInput(void) {
             return gSigint ? 0 : 1;
         }
         idle += interval;
-        if (writeFull(gSockfd, "NOOP\n", 5) < 0 ||
+        if (writeFull(gSockfd, "NOOP\r\n", 6) < 0 ||
             readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0 || getReplyCode(lineBuf) != 200) {
             writeError("\nConnection closed by the server.\n");
             return -1;
@@ -92,9 +92,9 @@ int main(int argc, char **argv) {
     struct sigaction sa;
     char lineBuf[BUF_SIZE];
     char connMsg[BUF_SIZE];
-    char inputBuf[BUF_SIZE - 64];    // room for verbs when building commands
-    char workBuf[BUF_SIZE];
-    char *tokv[MAX_TOKENS];          // tokenizeLine output pointers
+    static char *input;              // command line, grown by getline and kept until exit
+    static size_t inputCap;
+    char *tokv[MAX_TOKENS];          // tokenizeLine output, pointing into input
     char *user = NULL;               // from -u user[:password]
     char *pass = NULL;
     const char *port;
@@ -179,18 +179,25 @@ int main(int argc, char **argv) {
         if (rc < 0) {
             break;
         }
-        if (fgets(inputBuf, (int)sizeof(inputBuf), stdin) == NULL) {
+        rc = readInput(&input, &inputCap);
+        if (rc < 0) {
             if (gSigint) {
                 cleanupSendQuit();
                 return 0;
             }
             break;
         }
+        if (rc == 0) {
+            continue;
+        }
 
-        memset(workBuf, 0, sizeof(workBuf));
-        strncpy(workBuf, inputBuf, sizeof(workBuf) - 1);
-        uargc = tokenizeLine(workBuf, tokv, MAX_TOKENS);
-        if (uargc == 0) {
+        uargc = tokenizeLine(input, tokv, MAX_TOKENS);
+        if (uargc == TOKEN_UNCLOSED) {
+            writeError("Error: unclosed quote\n");
+        } else if (uargc == TOKEN_TOO_MANY) {
+            writeError("Error: too many words\n");
+        }
+        if (uargc <= 0) {
             continue;
         }
 

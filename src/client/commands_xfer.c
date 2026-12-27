@@ -4,10 +4,9 @@
 
 /** Download a remote file into the local working directory under its base name. */
 int handleGet(int argc, char **argv) {
-    char buf[BUF_SIZE];
+    char line[FTP_LINE_CAP];
     const char *localName;
     const char *slash;
-    int rc;
 
     if (argc < 2) {
         writeError("Error: argument is required\n");
@@ -24,10 +23,9 @@ int handleGet(int argc, char **argv) {
         return 1;
     }
 
-    memset(buf, 0, sizeof(buf));
-    strcat(buf, "RETR ");
-    strcat(buf, argv[1]);
-    strcat(buf, "\n");
+    if (formatFtpLine(line, sizeof(line), "RETR", argv[1]) < 0) {
+        return 1;
+    }
 
     // RETR uses full remote path, local save uses basename only in client CWD
     slash = strrchr(argv[1], '/');
@@ -41,13 +39,12 @@ int handleGet(int argc, char **argv) {
         return 1;
     }
 
-    rc = runDataFtpCmd(buf, -1, -1, localName, 0);
-    return rc;
+    return runDataFtpCmd(line, -1, -1, localName, 0);
 }
 
 /** Upload a file from the local working directory. */
 int handlePut(int argc, char **argv) {
-    char buf[BUF_SIZE];
+    char line[FTP_LINE_CAP];
     int inFd;
     int rc;
 
@@ -66,12 +63,14 @@ int handlePut(int argc, char **argv) {
         return 1;
     }
 
+    if (formatFtpLine(line, sizeof(line), "STOR", argv[1]) < 0) {
+        return 1;
+    }
+
     if (access(argv[1], F_OK) < 0) {
-        memset(buf, 0, sizeof(buf));
-        strcat(buf, "Error: '");
-        strcat(buf, argv[1]);
-        strcat(buf, "' does not exist\n");
-        writeError(buf);
+        writeError("Error: '");
+        writeError(argv[1]);
+        writeError("' does not exist\n");
         return 1;
     }
 
@@ -81,22 +80,16 @@ int handlePut(int argc, char **argv) {
         return 1;
     }
 
-    memset(buf, 0, sizeof(buf));
-    strcat(buf, "STOR ");
-    strcat(buf, argv[1]);
-    strcat(buf, "\n");
-
-    rc = runDataFtpCmd(buf, -1, inFd, NULL, 0);
+    rc = runDataFtpCmd(line, -1, inFd, NULL, 0);
     close(inFd);
     return rc;
 }
 
 /** Ask the server for a file's size; returns -1 if unavailable. */
 static long long queryRemoteSize(const char *name) {
-    char line[BUF_SIZE];
+    char line[FTP_LINE_CAP];
 
-    snprintf(line, sizeof(line), "SIZE %s\n", name);
-    if (sendFtpLine(line) != 213) {
+    if (formatFtpLine(line, sizeof(line), "SIZE", name) < 0 || sendFtpLine(line) != 213) {
         return -1;
     }
     return strtoll(gLastReply + 4, NULL, 10);
@@ -117,14 +110,15 @@ static int requireOneArgBinary(int argc) {
 
 /** reget: continue a partial download from the local file's size. */
 int handleReget(int argc, char **argv) {
-    char buf[BUF_SIZE];
+    char line[FTP_LINE_CAP];
     const char *slash;
     const char *localName;
     struct stat st;
     long long localSize;
     long long remoteSize;
 
-    if (requireOneArgBinary(argc) < 0) {
+    if (requireOneArgBinary(argc) < 0 ||
+        formatFtpLine(line, sizeof(line), "RETR", argv[1]) < 0) {
         return 1;
     }
     slash = strrchr(argv[1], '/');
@@ -148,19 +142,19 @@ int handleReget(int argc, char **argv) {
         return 0;
     }
 
-    snprintf(buf, sizeof(buf), "RETR %s\n", argv[1]);
-    return runDataFtpCmd(buf, -1, -1, localName, (off_t)localSize);
+    return runDataFtpCmd(line, -1, -1, localName, (off_t)localSize);
 }
 
 /** reput: continue a partial upload from the remote file's size. */
 int handleReput(int argc, char **argv) {
-    char buf[BUF_SIZE];
+    char line[FTP_LINE_CAP];
     struct stat st;
     long long remoteSize;
     int inFd;
     int rc;
 
-    if (requireOneArgBinary(argc) < 0) {
+    if (requireOneArgBinary(argc) < 0 ||
+        formatFtpLine(line, sizeof(line), "STOR", argv[1]) < 0) {
         return 1;
     }
     inFd = open(argv[1], O_RDONLY);
@@ -187,8 +181,7 @@ int handleReput(int argc, char **argv) {
         return 0;
     }
 
-    snprintf(buf, sizeof(buf), "STOR %s\n", argv[1]);
-    rc = runDataFtpCmd(buf, -1, inFd, NULL, (off_t)remoteSize);
+    rc = runDataFtpCmd(line, -1, inFd, NULL, (off_t)remoteSize);
     close(inFd);
     return rc;
 }

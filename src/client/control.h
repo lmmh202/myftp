@@ -18,18 +18,32 @@
 #include "io.h"
 
 #define BUF_SIZE 1024
+#define FTP_LINE_CAP 4097            // longest command line the server takes, CRLF and NUL included
 #define DATA_BUF_SIZE 65536
 #define MAX_TOKENS 64
 #define DATA_PORT_MIN 10001
 #define DATA_PORT_MAX 60000
 #define DATA_PORT_TRIES 200
+#define ACCEPT_TIMEOUT_MS 10000      // active mode: wait for the server to connect
 #define KEEPALIVE_S 60               // NOOP interval while waiting for input
 #define KEEPALIVE_MAX_S (30 * 60)    // stop keeping an unattended session alive
+
+// tokenizeLine errors
+#define TOKEN_UNCLOSED (-1)
+#define TOKEN_TOO_MANY (-2)
+
+// results of the data transfer functions
+#define XFER_OK 0
+#define XFER_FAILED 1                // failed for good, already reported
+#define XFER_NO_DATA 2               // no working data connection, and no data moved
+#define XFER_NET 3                   // the data connection broke
+#define XFER_LOCAL 4                 // the local file or terminal failed
 
 extern int gSockfd;
 extern char gTransferType;
 extern int gPassive;
 extern char gLastReply[BUF_SIZE];
+extern int gAbandonedXfer;
 extern volatile sig_atomic_t gSigint;
 
 // main.c
@@ -41,20 +55,24 @@ int readLine(int fd, char *buf, size_t cap);
 int readReply(int fd, char *buf, size_t cap);
 int getReplyCode(const char *line);
 void printReplyLine(const char *line);
+int readReplyCode(void);
+int formatFtpLine(char *out, size_t cap, const char *verb, const char *arg);
+int startFtpLine(const char *line);
 int sendFtpLine(const char *line);
 int ftpLogin(const char *user, const char *pass);
 
 // datachan.c
 char *convertAddrToStr(unsigned long ipAddr, unsigned int port);
-unsigned short pickDataPort(int listenfd);
-int setupDataPort(void);
+unsigned short pickDataPort(int listenfd, struct sockaddr_in *addr);
+int listenDataPort(void);
+int acceptDataConn(int listenfd, int *code);
 int setupDataPassive(void);
 
 // transfer.c
 mode_t getCreateMode(void);
-size_t runDataReceive(int dataConnfd, int outFd);
-size_t runDataSend(int dataConnfd, int inFd);
-int finishDataCmd(size_t totalBytes, int isSend);
+int runDataReceive(int dataConnfd, int outFd, size_t *totalBytes);
+int runDataSend(int dataConnfd, int inFd, size_t *totalBytes);
+int finishDataCmd(int status, size_t totalBytes, int isSend);
 int runDataFtpCmd(const char *ftpLine, int outFd, int inFd, const char *saveName, off_t offset);
 
 // commands.c
@@ -84,7 +102,9 @@ int handleReput(int argc, char **argv);
 
 // util.c
 void writeError(const char *msg);
+void writeErrno(const char *msg);
 void writeStr(const char *msg);
 void stripNewline(char *s);
+int readInput(char **line, size_t *cap);
 
 #endif // MYFTP_CONTROL_H
