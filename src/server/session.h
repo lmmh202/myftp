@@ -21,6 +21,7 @@
 #include <poll.h>
 #include <sys/time.h>
 #include "io.h"
+#include "sha256.h"
 
 #define BUF_SIZE 4096
 #define LIST_SORT_MAX 16384          // names held in memory and sorted at once
@@ -50,6 +51,11 @@
 #define DEFAULT_IDLE_TIMEOUT_S 300
 #define DEFAULT_DATA_TIMEOUT_S 60
 #define AUTH_FAIL_DELAY_S 1
+#define AUTH_MAX_FAILS 3
+#define PW_SALT_LEN 16
+#define PW_ITERATIONS 600000
+#define PW_MAX_ITERATIONS 5000000
+#define PW_MAX_LEN 1024
 
 extern char gLogPath[PATH_LEN + 300];
 extern int gListenfd;
@@ -76,6 +82,13 @@ struct session {
 
 extern struct session gSession;
 
+// Password hash field of a passwd entry.
+struct pwHash {
+    uint32_t iterations;
+    unsigned char salt[PW_SALT_LEN];
+    unsigned char hash[SHA256_LEN];
+};
+
 // main.c
 int envPositive(const char *name, int def);
 void sigchldHandler(int signo);
@@ -90,10 +103,17 @@ void processClientSession(int connfd, const struct sockaddr_in *cliaddr);
 int ipOctetMatch(const char *patternOct, const char *clientOct);
 int ipPatternMatch(const char *pattern, const char *clientIp);
 int checkClientAccess(const char *clientIp);
-int userExists(const char *user);
+int checkPasswdFile(void);
 int userMatch(const char *user, const char *passwd);
 int readMotdWelcome(char *out, size_t outSz);
 int handleAuthCmd(int connfd, char *cmd, char *arg1);
+
+// pwhash.c
+int randomBytes(unsigned char *out, size_t len);
+void toHex(const unsigned char *raw, size_t len, char *out);
+int parsePwHash(const char *field, struct pwHash *out);
+int pwHashMatch(const struct pwHash *pw, uint32_t cost, const char *password);
+int hashPasswordMain(void);
 
 // reply.c
 void writeStrFd(int fd, const char *s);

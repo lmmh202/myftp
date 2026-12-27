@@ -89,7 +89,13 @@ int main(int argc, char **argv) {
     sigset_t prev;
 
     if (argc != 2) {
-        writeStrFd(STDERR_FILENO, "Usage: ./srv <port>\n");
+        writeStrFd(STDERR_FILENO, "Usage: ./srv <port>\n       ./srv hashpw\n");
+        return 1;
+    }
+    if (strcmp(argv[1], "hashpw") == 0) {
+        return hashPasswordMain();
+    }
+    if (checkPasswdFile() < 0) {
         return 1;
     }
 

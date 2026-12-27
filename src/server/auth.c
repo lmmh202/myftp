@@ -80,53 +80,89 @@ int checkClientAccess(const char *clientIp) {
     return 0;
 }
 
-/** Look up user in ./passwd (name:password:...); returns 1 and copies password. */
-static int lookupUser(const char *user, char *passOut, size_t passSz) {
-    FILE *fp;
-    char line[512];
-    int found;
+/**
+ * Split a passwd line (name:hash:...) in place and parse its hash field.
+ * Returns -1 for anything but a usable entry, such as a plaintext password.
+ */
+static int parsePasswdLine(char *line, struct pwHash *pw) {
+    char *nameEnd = strchr(line, ':');
 
-    fp = fopen("passwd", "r");
+    if (nameEnd == NULL || nameEnd == line || nameEnd - line >= USER_NAME_LEN) {
+        return -1;
+    }
+    *nameEnd = '\0';
+    return parsePwHash(nameEnd + 1, pw);
+}
+
+/** Return whether a passwd line is blank. */
+static int isBlankLine(const char *line) {
+    return line[strspn(line, " \t\r\n")] == '\0';
+}
+
+/**
+ * Check every entry of ./passwd at startup. Problems are reported by line
+ * number only, because the line may hold a plaintext password.
+ */
+int checkPasswdFile(void) {
+    FILE *fp = fopen("passwd", "r");
+    char *line = NULL;
+    size_t cap = 0;
+    struct pwHash pw;
+    int lineNo = 0;
+    int bad = 0;
+
     if (fp == NULL) {
-        return 0;
+        fprintf(stderr, "cannot read passwd in the current directory\n");
+        return -1;
     }
-
-    found = 0;
-    while (!found && fgets(line, sizeof(line), fp) != NULL) {
-        char *nameEnd = strchr(line, ':');
-        char *pass;
-        char *passEnd;
-
-        if (nameEnd == NULL) {
-            continue;
+    while (getline(&line, &cap, fp) > 0) {
+        lineNo++;
+        if (!isBlankLine(line) && parsePasswdLine(line, &pw) < 0) {
+            fprintf(stderr, "passwd line %d: not a valid name:hash entry. "
+                    "Run \"srv hashpw\" to make the hash; plaintext passwords are not accepted.\n",
+                    lineNo);
+            bad = 1;
         }
-        *nameEnd = '\0';
-        if (strcmp(line, user) != 0) {
-            continue;
-        }
-        pass = nameEnd + 1;
-        passEnd = pass + strcspn(pass, ":\r\n");
-        *passEnd = '\0';
-        snprintf(passOut, passSz, "%s", pass);
-        found = 1;
     }
-
+    free(line);
     fclose(fp);
-    return found;
+    return bad ? -1 : 0;
 }
 
-/** Return whether a username appears in the passwd file. */
-int userExists(const char *user) {
-    char pass[256];
-
-    return lookupUser(user, pass, sizeof(pass));
-}
-
-/** Return whether a username and password match the passwd file. */
+/**
+ * Return whether a username and password match the passwd file. The whole file
+ * is read and the same number of iterations is spent whoever the user is, so
+ * that the time taken does not tell which users exist.
+ */
 int userMatch(const char *user, const char *passwd) {
-    char pass[256];
+    FILE *fp = fopen("passwd", "r");
+    char *line = NULL;
+    size_t cap = 0;
+    struct pwHash pw;
+    struct pwHash found = { 0 };     // stays a dummy for an unknown user
+    uint32_t cost = 0;               // highest iteration count in the file
+    int known = 0;
+    int match;
 
-    return lookupUser(user, pass, sizeof(pass)) && strcmp(pass, passwd) == 0;
+    while (fp != NULL && getline(&line, &cap, fp) > 0) {
+        if (parsePasswdLine(line, &pw) < 0) {
+            continue;
+        }
+        if (pw.iterations > cost) {
+            cost = pw.iterations;
+        }
+        if (!known && strcmp(line, user) == 0) {
+            found = pw;
+            known = 1;
+        }
+    }
+    free(line);
+    if (fp != NULL) {
+        fclose(fp);
+    }
+
+    match = pwHashMatch(&found, cost > 0 ? cost : PW_ITERATIONS, passwd);
+    return known && match;
 }
 
 /** Build the welcome message from motd, substituting the current time for %s. */
@@ -185,47 +221,40 @@ int readMotdWelcome(char *out, size_t outSz) {
     return 0;
 }
 
+/** Count and answer a failed login. Returns -1 when the session must end. */
+static int failLogin(int connfd) {
+    gSession.authFailCount++;
+    sleep(AUTH_FAIL_DELAY_S);        // slow down password guessing
+    if (gSession.authFailCount >= AUTH_MAX_FAILS) {
+        sendReply(connfd, 530, "Failed to log-in");
+        logClient(gSession.clientUser, "LOG_FAIL");
+        return -1;
+    }
+    sendReply(connfd, 430, "Invalid username or password");
+    return 0;
+}
+
 /** Process a command received before login. */
 int handleAuthCmd(int connfd, char *cmd, char *arg1) {
     char msg[BUF_SIZE];
-    static char pendingUser[USER_NAME_LEN]; // USER name until matching PASS
 
     if (strcmp(cmd, "USER") == 0) {
-        if (arg1 == NULL || strlen(arg1) == 0) {
-            gSession.authFailCount++;
-            sleep(AUTH_FAIL_DELAY_S);  // slow down password guessing
-            if (gSession.authFailCount >= 3) {
-                sendReply(connfd, 530, "Failed to log-in");
-                logClient(gSession.clientUser, "LOG_FAIL");
-                return -1;
-            }
-            sendReply(connfd, 430, "Invalid username or password");
-        } else {
-            strncpy(pendingUser, arg1, USER_NAME_LEN - 1);
-            pendingUser[USER_NAME_LEN - 1] = '\0';
-            strncpy(gSession.clientUser, pendingUser, USER_NAME_LEN - 1);
-            gSession.clientUser[USER_NAME_LEN - 1] = '\0';
-
-            if (userExists(pendingUser)) {
-                gSession.authFailCount = 0;
-                snprintf(msg, sizeof(msg), "Password is required for %s.",
-                         pendingUser);
-                sendReply(connfd, 331, msg);
-            } else {
-                gSession.authFailCount++;
-                sleep(AUTH_FAIL_DELAY_S);  // slow down password guessing
-                if (gSession.authFailCount >= 3) {
-                    sendReply(connfd, 530, "Failed to log-in");
-                    logClient(gSession.clientUser, "LOG_FAIL");
-                    return -1;
-                }
-                sendReply(connfd, 430, "Invalid username or password");
-            }
+        // Never reveal here whether the user exists, and never reset
+        // authFailCount: it limits the guesses of the whole connection.
+        snprintf(gSession.clientUser, sizeof(gSession.clientUser), "%s", arg1 != NULL ? arg1 : "");
+        if (gSession.clientUser[0] == '\0') {
+            return failLogin(connfd);
         }
+        snprintf(msg, sizeof(msg), "Password is required for %s.", gSession.clientUser);
+        sendReply(connfd, 331, msg);
         return 0;
     }
 
     if (strcmp(cmd, "PASS") == 0) {
+        if (gSession.clientUser[0] == '\0') {
+            sendReply(connfd, 503, "Send USER first.");
+            return 0;
+        }
         if (arg1 == NULL) {
             arg1 = "";
         }
@@ -254,15 +283,7 @@ int handleAuthCmd(int connfd, char *cmd, char *arg1) {
             return 1;
         }
 
-        gSession.authFailCount++;
-        sleep(AUTH_FAIL_DELAY_S);  // slow down password guessing
-        if (gSession.authFailCount >= 3) {
-            sendReply(connfd, 530, "Failed to log-in");
-            logClient(gSession.clientUser, "LOG_FAIL");
-            return -1;
-        }
-        sendReply(connfd, 430, "Invalid username or password");
-        return 0;
+        return failLogin(connfd);
     }
 
     if (strcmp(cmd, "QUIT") == 0) {
