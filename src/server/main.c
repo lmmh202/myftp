@@ -10,7 +10,7 @@
 // signal handler never touches it.
 static struct {
     pid_t pid;
-    in_addr_t ip;
+    struct sockaddr_storage peer;
     char sandbox[PATH_LEN];          // chosen before fork; "" without sandboxes
 } sChildren[MAX_CLIENTS_CAP];
 
@@ -19,8 +19,13 @@ static struct {
 static volatile char *sKeep;
 
 // What the main loop waits for; poll ignores an entry whose fd is -1.
-enum { POLL_WAKE, POLL_LISTEN, POLL_COUNT };
-static struct pollfd sPoll[POLL_COUNT];
+// Each family has its own listener, so IPv4 clients never show up as ::ffff:a.b.c.d.
+enum { POLL_WAKE, POLL_LISTEN, POLL_LISTEN6, POLL_COUNT };
+static struct pollfd sPoll[POLL_COUNT] = {
+    [POLL_WAKE] = { .fd = -1 },
+    [POLL_LISTEN] = { .fd = -1 },
+    [POLL_LISTEN6] = { .fd = -1 },
+};
 
 static int sWakeFd = -1;             // write end of the pipe behind POLL_WAKE
 static volatile sig_atomic_t sStop;  // set by SIGTERM or SIGINT
@@ -116,7 +121,7 @@ static void reapSessions(void) {
  * Find a free session slot for a client, or return -1 if the server or that
  * IP already has the maximum number of sessions.
  */
-static int reserveSlot(in_addr_t ip) {
+static int reserveSlot(const struct sockaddr_storage *peer) {
     int maxClients = envPositive("MYFTP_MAX_CLIENTS", DEFAULT_MAX_CLIENTS);
     int maxPerIp = envPositive("MYFTP_MAX_PER_IP", DEFAULT_MAX_PER_IP);
     int total = 0;
@@ -132,7 +137,7 @@ static int reserveSlot(in_addr_t ip) {
             continue;
         }
         total++;
-        if (sChildren[i].ip == ip) {
+        if (sameHost(&sChildren[i].peer, peer)) {
             sameIp++;
         }
     }
@@ -142,35 +147,77 @@ static int reserveSlot(in_addr_t ip) {
     return freeSlot;
 }
 
-/** Open the listening socket, or return -1 after printing the reason. */
-static int openListener(unsigned short port) {
-    struct sockaddr_in servaddr;
+/**
+ * Open the listening socket of one family. Returns -1 with errno set after
+ * printing the reason, or silently if this host does not have the family.
+ */
+static int openListener(int family, unsigned short port) {
+    struct sockaddr_storage addr;
+    const char *error = "socket() error!!\n";
     int opt = 1;
-    int fd = socket(PF_INET, SOCK_STREAM, 0);
+    int savedErrno;
+    int fd = socket(family, SOCK_STREAM, 0);
 
     if (fd < 0) {
-        writeStrFd(STDERR_FILENO, "socket() error!!\n");
-        return -1;
+        goto fail;
     }
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    if (family == AF_INET6 && setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &opt, sizeof(opt)) < 0) {
+        goto fail;
+    }
 
-    memset(&servaddr, 0, sizeof(servaddr));
-    servaddr.sin_family = PF_INET;
-    servaddr.sin_addr.s_addr = htonl(INADDR_ANY);
-    servaddr.sin_port = htons(port);
-
-    if (bind(fd, (struct sockaddr *)&servaddr, sizeof(servaddr)) < 0) {
-        writeStrFd(STDERR_FILENO, "bind() error!!\n");
-        close(fd);
-        return -1;
+    error = "bind() error!!\n";
+    memset(&addr, 0, sizeof(addr));  // all zeros is the any-address of both families
+    addr.ss_family = (sa_family_t)family;
+    setAddrPort(&addr, port);
+    if (bind(fd, (struct sockaddr *)&addr, addrLen(&addr)) < 0) {
+        goto fail;
     }
     // Nonblocking, so a client that is gone before accept() cannot stall the loop.
+    error = "listen() error!!\n";
     if (listen(fd, SOMAXCONN) < 0 || setNonblock(fd, 1) < 0) {
-        writeStrFd(STDERR_FILENO, "listen() error!!\n");
-        close(fd);
-        return -1;
+        goto fail;
     }
     return fd;
+
+fail:
+    savedErrno = errno;
+    if (savedErrno != EAFNOSUPPORT && savedErrno != EADDRNOTAVAIL) {
+        writeStrFd(STDERR_FILENO, error);
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    errno = savedErrno;
+    return -1;
+}
+
+/**
+ * Listen on IPv4 and IPv6. A host without one of them is served on the other;
+ * any other failure, such as a port in use, returns -1.
+ */
+static int openListeners(unsigned short port) {
+    static const int families[] = { AF_INET, AF_INET6 };
+    int missing = 0;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        sPoll[POLL_LISTEN + i].fd = openListener(families[i], port);
+        sPoll[POLL_LISTEN + i].events = POLLIN;
+        if (sPoll[POLL_LISTEN + i].fd >= 0) {
+            continue;
+        }
+        if (errno != EAFNOSUPPORT && errno != EADDRNOTAVAIL) {
+            return -1;
+        }
+        missing++;
+        logEvent(families[i] == AF_INET ? "IPv4 is not available" : "IPv6 is not available");
+    }
+    if (missing == 2) {
+        writeStrFd(STDERR_FILENO, "neither IPv4 nor IPv6 is available\n");
+        return -1;
+    }
+    return 0;
 }
 
 /** Close the listening sockets. */
@@ -183,11 +230,10 @@ static void closeListeners(void) {
             sPoll[i].fd = -1;
         }
     }
-    gListenfd = -1;
 }
 
 /** In the child: drop what belongs to the parent, serve one client and exit. */
-static void runSession(int slot, int connfd, const struct sockaddr_in *cliaddr,
+static void runSession(int slot, int connfd, const struct sockaddr_storage *peer,
                        const sigset_t *mask) {
     static const struct rlimit noCore = { 0, 0 };
     char sandbox[PATH_LEN];
@@ -214,26 +260,26 @@ static void runSession(int slot, int connfd, const struct sockaddr_in *cliaddr,
         writeStrFd(connfd, "421 Cannot start a session, try again later.\r\n");
         _exit(1);                    // the parent logs the status
     }
-    processClientSession(connfd, cliaddr);
+    processClientSession(connfd, peer);
     _exit(0);
 }
 
 /** Accept one client and start a process for its session. */
 static void acceptClient(int listenfd) {
-    struct sockaddr_in cliaddr;
-    socklen_t clilen = sizeof(cliaddr);
+    struct sockaddr_storage peer = { 0 };
+    socklen_t peerLen = sizeof(peer);
     sigset_t all;
     sigset_t prev;
     pid_t pid = -1;
     int slot;
-    int connfd = accept(listenfd, (struct sockaddr *)&cliaddr, &clilen);
+    int connfd = accept(listenfd, (struct sockaddr *)&peer, &peerLen);
 
     if (connfd < 0) {
         return;
     }
     setNonblock(connfd, 0);          // BSD and macOS pass on the listener's O_NONBLOCK
 
-    slot = reserveSlot(cliaddr.sin_addr.s_addr);
+    slot = reserveSlot(&peer);
     if (slot < 0) {
         writeStrFd(connfd, "421 Too many connections, try again later.\r\n");
         close(connfd);
@@ -248,7 +294,7 @@ static void acceptClient(int listenfd) {
         sigprocmask(SIG_BLOCK, &all, &prev);
         pid = fork();
         if (pid == 0) {
-            runSession(slot, connfd, &cliaddr, &prev);
+            runSession(slot, connfd, &peer, &prev);
         }
         sigprocmask(SIG_SETMASK, &prev, NULL);
     }
@@ -257,7 +303,7 @@ static void acceptClient(int listenfd) {
         memset(&sChildren[slot], 0, sizeof(sChildren[slot]));
     } else {
         sChildren[slot].pid = pid;
-        sChildren[slot].ip = cliaddr.sin_addr.s_addr;
+        sChildren[slot].peer = peer;
     }
     close(connfd);
 }
@@ -307,14 +353,11 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    gListenfd = openListener((unsigned short)atoi(argv[1]));
-    if (gListenfd < 0) {
+    initLogPath();
+    if (openListeners((unsigned short)atoi(argv[1])) < 0) {
+        closeListeners();
         return 1;
     }
-    sPoll[POLL_LISTEN].fd = gListenfd;
-    sPoll[POLL_LISTEN].events = POLLIN;
-
-    initLogPath();
     if (initSandboxes() < 0) {
         writeStrFd(STDERR_FILENO, "MYFTP_SANDBOX error: cannot create it, its path is too long, or it is inside MYFTP_ROOT\n");
         closeListeners();

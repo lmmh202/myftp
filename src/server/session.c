@@ -3,7 +3,6 @@
 #include "session.h"
 
 char gLogPath[PATH_LEN + 300];       // absolute path to logfile beside srv binary
-int gListenfd = -1;                  // parent listen socket; -1 if closed
 
 struct session gSession = {
     .connfd = -1,
@@ -98,17 +97,12 @@ static int dispatchCmd(int connfd, char *cmd, char *arg) {
     }
 
     if (strcmp(cmd, "PORT") == 0) {
-        int rc = execPort(arg != NULL ? arg : "");
+        execPort(connfd, 0, arg);
+        return 0;
+    }
 
-        if (rc == 0) {
-            sendReply(connfd, 200, "PORT command performed successfully.");
-        } else if (rc == PORT_SYNTAX) {
-            sendReply(connfd, 501, "Syntax error in PORT arguments.");
-        } else if (rc == PORT_REFUSED) {
-            sendReply(connfd, 500, "Illegal PORT command.");
-        } else {
-            sendReply(connfd, 550, "Failed to access");
-        }
+    if (strcmp(cmd, "EPRT") == 0) {
+        execPort(connfd, 1, trimArg(arg));
         return 0;
     }
 
@@ -193,6 +187,7 @@ int dispatchFtpCmd(int connfd, char *cmd, char *arg) {
                  strcmp(cmd, "APPE") == 0 || strcmp(cmd, "NLST") == 0 ||
                  strcmp(cmd, "LIST") == 0;
     int keepsRest = strcmp(cmd, "REST") == 0 || strcmp(cmd, "PORT") == 0 ||
+                    strcmp(cmd, "EPRT") == 0 ||
                     strcmp(cmd, "PASV") == 0 || strcmp(cmd, "EPSV") == 0;
     int rc = dispatchCmd(connfd, cmd, arg);
 
@@ -259,7 +254,7 @@ static int runLine(int connfd, char *line, size_t len, int *authDone) {
 }
 
 /** Run one client session from the access check through the command loop. */
-void processClientSession(int connfd, const struct sockaddr_in *cliaddr) {
+void processClientSession(int connfd, const struct sockaddr_storage *peer) {
     char buf[MAX_CMD_LINE];          // received bytes; starts at a line boundary
     size_t bufLen = 0;
     size_t start;
@@ -268,12 +263,14 @@ void processClientSession(int connfd, const struct sockaddr_in *cliaddr) {
     char *lf;
     char welcome[512];
     char msg[BUF_SIZE];
+    char ip[INET6_ADDRSTRLEN];
     int authDone;                    // 1 after 230 logged in
     int quitSession;                 // 1 to exit read loop after QUIT
 
     gSession.connfd = connfd;
     gSession.dataConnfd = -1;
     gSession.pasvListenfd = -1;
+    gSession.epsvOnly = 0;
     gSession.restOffset = 0;
     gSession.transferType = 'I';
     gSession.loggedIn = 0;
@@ -281,11 +278,13 @@ void processClientSession(int connfd, const struct sockaddr_in *cliaddr) {
     gSession.waitingRnto = 0;
     memset(gSession.clientUser, 0, sizeof(gSession.clientUser));
     memset(gSession.rnfrBuf, 0, sizeof(gSession.rnfrBuf));
-    strncpy(gSession.clientIp, inet_ntoa(cliaddr->sin_addr), sizeof(gSession.clientIp) - 1);
-    gSession.clientIp[sizeof(gSession.clientIp) - 1] = '\0';
-    gSession.clientPort = ntohs(cliaddr->sin_port);
+    gSession.peer = *peer;
+    addrToStr(peer, ip, sizeof(ip));
+    snprintf(gSession.clientIp, sizeof(gSession.clientIp),
+             peer->ss_family == AF_INET6 ? "[%s]" : "%s", ip);
+    gSession.clientPort = addrPort(peer);
 
-    if (checkClientAccess(gSession.clientIp) == 0) {
+    if (checkClientAccess(peer) == 0) {
         sendReply(connfd, 431, "This client can't access. Close the session.");
         logClient("", "LOG_FAIL");
         close(connfd);

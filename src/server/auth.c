@@ -10,7 +10,7 @@ int ipOctetMatch(const char *patternOct, const char *clientOct) {
     return (strcmp(patternOct, clientOct) == 0);
 }
 
-/** Match a client IP against a dotted pattern with per-octet wildcards. */
+/** Match a client IPv4 address against a dotted pattern with per-octet wildcards. */
 int ipPatternMatch(const char *pattern, const char *clientIp) {
     char patCopy[64];
     char cliCopy[64];
@@ -47,8 +47,30 @@ int ipPatternMatch(const char *pattern, const char *clientIp) {
     return 1;
 }
 
-/** Return whether a client IP is allowed by access.txt. */
-int checkClientAccess(const char *clientIp) {
+/**
+ * Match a client against one access.txt line: an address or CIDR block of
+ * either family, or a dotted IPv4 pattern. A malformed line matches nobody.
+ */
+static int accessLineMatch(char *line, const struct sockaddr_storage *client) {
+    struct sockaddr_storage addr;
+    char clientIp[INET6_ADDRSTRLEN];
+    char *bits = strchr(line, '/');
+
+    if (bits != NULL) {
+        *bits++ = '\0';
+        return parseAddr(line, &addr) == 0 && bits[0] != '\0' && strlen(bits) <= 3 &&
+               strspn(bits, "0123456789") == strlen(bits) &&
+               samePrefix(&addr, client, (unsigned int)atoi(bits));
+    }
+    if (strchr(line, ':') != NULL) {
+        return parseAddr(line, &addr) == 0 && sameHost(&addr, client);
+    }
+    addrToStr(client, clientIp, sizeof(clientIp));
+    return client->ss_family == AF_INET && ipPatternMatch(line, clientIp);
+}
+
+/** Return whether a client address is allowed by access.txt. */
+int checkClientAccess(const struct sockaddr_storage *client) {
     FILE *fp;
     char lineBuf[128];
     size_t lineLen;
@@ -70,7 +92,7 @@ int checkClientAccess(const char *clientIp) {
             continue;
         }
 
-        if (ipPatternMatch(lineBuf, clientIp)) {
+        if (accessLineMatch(lineBuf, client)) {
             fclose(fp);
             return 1;
         }

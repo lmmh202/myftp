@@ -24,6 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRV = os.path.join(ROOT, "srv")
 CLI = os.path.join(ROOT, "cli")
 HOST = "127.0.0.1"
+HOST6 = "::1"
 USER, PASSWORD = "demo", "demo123"
 PAYLOAD = os.urandom(300_000) + b"\r\n\n\r\x00" * 100
 
@@ -32,6 +33,17 @@ def free_port():
     with socket.socket() as s:
         s.bind((HOST, 0))
         return s.getsockname()[1]
+
+
+def can_bind(host):
+    try:
+        socket.create_server((host, 0), family=socket.AF_INET6 if ":" in host else socket.AF_INET).close()
+        return True
+    except OSError:
+        return False
+
+
+HAS_IPV6 = can_bind(HOST6)
 
 
 def child_pids(pid):
@@ -120,9 +132,9 @@ class FtpTestCase(unittest.TestCase):
         with open(self.path(name), "rb") as f:
             return f.read()
 
-    def login(self, passive=True):
+    def login(self, passive=True, host=HOST):
         ftp = ftplib.FTP(timeout=15)
-        ftp.connect(HOST, self.port)
+        ftp.connect(host, self.port)
         ftp.login(USER, PASSWORD)
         ftp.set_pasv(passive)
         self.addCleanup(ftp.close)
@@ -532,6 +544,227 @@ class PortBounceTests(FtpTestCase):
             hi, lo = divmod(listener.getsockname()[1], 256)
             ftp = self.login(False)
             self.assertTrue(self.port_reply(ftp, f"127,0,0,1,{hi},{lo}").startswith("200"))
+
+    def test_refusal_names_the_address_to_use(self):
+        self.assertEqual(self.port_reply(self.login(False), "10,0,0,1,195,80"),
+                         "500 PORT must use your own address 127.0.0.1 and a port of 1024 or above; "
+                         "behind NAT use PASV or EPSV.")
+
+    def test_closed_port_gets_425(self):
+        ftp = self.login(False)
+        hi, lo = divmod(free_port(), 256)
+        self.assertTrue(self.port_reply(ftp, f"127,0,0,1,{hi},{lo}").startswith("425"))
+        self.assertEqual(ftp.sendcmd("NOOP")[:3], "200")
+
+    def test_silent_port_gets_425_within_10_seconds(self):
+        # A listener with a full backlog does not answer, like a firewall that drops packets.
+        with socket.socket() as listener:
+            listener.bind((HOST, 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+            for _ in range(8):
+                filler = socket.socket()
+                self.addCleanup(filler.close)
+                filler.setblocking(False)
+                filler.connect_ex((HOST, port))
+            time.sleep(0.2)
+            ftp = self.login(False)
+            start = time.monotonic()
+            reply = self.port_reply(ftp, f"127,0,0,1,{port // 256},{port % 256}")
+        self.assertTrue(reply.startswith("425"), reply)
+        self.assertLess(time.monotonic() - start, 12)  # macOS gives up by itself after 8
+        self.assertEqual(ftp.sendcmd("NOOP")[:3], "200")
+
+    @unittest.skipUnless(can_bind("127.0.0.2"), "needs a second loopback address")
+    def test_data_connections_use_the_addresses_of_the_control_connection(self):
+        ftp = self.login(host="127.0.0.2")
+        with socket.create_server((HOST, 0)) as listener:
+            hi, lo = divmod(listener.getsockname()[1], 256)
+            self.assertTrue(self.port_reply(ftp, f"127,0,0,1,{hi},{lo}").startswith("200"))
+            conn, peer = listener.accept()
+            conn.close()
+            self.assertEqual(peer[0], "127.0.0.2")
+        port = int(re.search(r"\|(\d+)\|\)", ftp.sendcmd("EPSV")).group(1))
+        with socket.create_connection(("127.0.0.2", port), 5, ("127.0.0.2", 0)) as stranger, \
+                socket.create_connection(("127.0.0.2", port), 5, (HOST, 0)) as data:
+            ftp.putcmd("NLST")
+            self.assertTrue(ftp.getresp().startswith("150"))
+            self.assertEqual(stranger.recv(100), b"")
+            self.assertIn(b"blob.bin", data.makefile("rb").read())
+        self.assertTrue(ftp.getresp().startswith("226"))
+
+
+class AddressFamilyTests(FtpTestCase):
+    """EPRT and EPSV on both families, and everything else over IPv6."""
+
+    extra_env = {"MYFTP_LOG": "{tmp}/log"}
+
+    def hosts(self):
+        """Yield (host, protocol number, other protocol number) for each family of this machine."""
+        yield HOST, "1", "2"
+        if HAS_IPV6:
+            yield HOST6, "2", "1"
+
+    def reply(self, ftp, cmd):
+        try:
+            return ftp.sendcmd(cmd)
+        except ftplib.Error as e:
+            return str(e)
+
+    def test_eprt(self):
+        for host, proto, other in self.hosts():
+            ftp = self.login(False, host)
+            foreign = "2001:db8::1" if proto == "2" else "10.0.0.1"
+            port = free_port()
+            cases = {
+                "500": [f"|{proto}|{foreign}|50000|", f"|{proto}|{host}|21|", f"|{proto}|{host}|1023|"],
+                "522": [f"|{other}|{host}|50000|", "|2|::1|50000|" if proto == "1" else "|1|127.0.0.1|50000|",
+                        f"|3|{host}|50000|"],
+                "501": ["", "|", "||||", f"{proto} {host} 50000", f"|{proto}|{host}|50000", f"|{proto}|{host}|50000|x",
+                        f"|{proto}|{host}|50000||", f"|{proto}|{host}||", f"|{proto}|{host}|0|",
+                        f"|{proto}|{host}|65536|", f"|{proto}|{host}|4294967297|", f"|{proto}|{host}|-5000|",
+                        f"|{proto}|{host}|50x|", f"|{proto}|localhost|50000|", f"|{proto}||50000|",
+                        f"|x|{host}|50000|", f"||{host}|50000|",
+                        f"|{proto}|{'127.0.0.1' if proto == '2' else '::1'}|50000|", "|" + "1" * 4000],
+                "425": [f"|{proto}|{host}|{port}|"],
+            }
+            for code, args in cases.items():
+                for arg in args:
+                    with self.subTest(host=host, arg=arg[:40]):
+                        self.assertEqual(self.reply(ftp, f"EPRT {arg}")[:3], code)
+            self.assertEqual(self.reply(ftp, "RETR blob.bin")[:3], "425")
+            for d in "|#!":
+                with self.subTest(host=host, delimiter=d), \
+                        socket.create_server((host, 0), family=ftp.af) as listener:
+                    port = listener.getsockname()[1]
+                    self.assertEqual(self.reply(ftp, "TYPE I")[0], "2")
+                    self.assertEqual(self.reply(ftp, "REST 1000")[:3], "350")
+                    self.assertEqual(self.reply(ftp, f"EPRT {d}{proto}{d}{host}{d}{port}{d}")[:3], "200")
+                    self.assertEqual(self.reply(ftp, "RETR blob.bin")[:3], "150")
+                    conn, peer = listener.accept()
+                    with conn, conn.makefile("rb") as data:
+                        self.assertEqual(peer[0], host)
+                        self.assertEqual(data.read(), PAYLOAD[1000:])
+                    self.assertEqual(ftp.getresp()[:3], "226")
+
+    def test_epsv_arguments(self):
+        for host, proto, other in self.hosts():
+            ftp = self.login(host=host)
+            for arg, code in ((f" {proto}", "229"), ("", "229"), (f" {other}", "522"), (" 3", "522")):
+                with self.subTest(host=host, arg=arg):
+                    reply = self.reply(ftp, f"EPSV{arg}")
+                    self.assertEqual(reply[:3], code)
+                    if code == "522":
+                        self.assertIn(f"({proto})", reply)
+
+    def test_epsv_all_refuses_every_other_setup_command(self):
+        for host, proto, _ in self.hosts():
+            for word in ("ALL", "all"):
+                with self.subTest(host=host, word=word), \
+                        socket.create_server((host, 0), family=socket.AF_INET6 if proto == "2" else socket.AF_INET) as s:
+                    port = s.getsockname()[1]
+                    ftp = self.login(host=host)
+                    self.assertEqual(self.reply(ftp, f"EPSV {word}")[:3], "200")
+                    for cmd in ("PASV", f"PORT 127,0,0,1,{port // 256},{port % 256}", f"EPRT |{proto}|{host}|{port}|"):
+                        self.assertEqual(self.reply(ftp, cmd)[:3], "503", cmd)
+                    ftp.sendcmd("TYPE I")
+                    data_port = int(re.search(r"\|(\d+)\|\)", self.reply(ftp, "EPSV")).group(1))
+                    with socket.create_connection((host, data_port), 5) as data:
+                        ftp.sendcmd("RETR blob.bin")
+                        self.assertEqual(data.makefile("rb").read(), PAYLOAD)
+                    self.assertEqual(ftp.getresp()[:3], "226")
+            # It ends with the session.
+            self.assertEqual(self.fetch(self.login(host=host), "blob.bin"), PAYLOAD)
+
+    @unittest.skipUnless(HAS_IPV6, "needs ::1")
+    def test_ipv4_only_commands_are_refused_on_ipv6(self):
+        ftp = self.login(host=HOST6)
+        self.assertEqual(self.reply(ftp, "PASV"), "522 PASV supports only IPv4, use EPSV.")
+        self.assertEqual(self.reply(ftp, "PORT 127,0,0,1,195,80"), "522 PORT supports only IPv4, use EPRT.")
+        self.assertEqual(self.reply(ftp, "EPRT |2|2001:db8::1|50000|"),
+                         "500 EPRT must use your own address ::1 and a port of 1024 or above; behind NAT use EPSV.")
+
+    @unittest.skipUnless(HAS_IPV6, "needs ::1")
+    def test_ftplib_over_ipv6(self):
+        for passive in (True, False):
+            with self.subTest(passive=passive):
+                ftp = self.login(passive, HOST6)
+                self.assertEqual(self.fetch(ftp, "blob.bin", rest=1234), PAYLOAD[1234:])
+                ftp.storbinary("STOR up.bin", io.BytesIO(PAYLOAD))
+                self.assertEqual(self.read("up.bin"), PAYLOAD)
+                self.assertIn("up.bin", ftp.nlst())
+
+    @unittest.skipUnless(HAS_IPV6, "needs ::1")
+    def test_curl_over_ipv6(self):
+        for flags in ((), ("-P", "-")):
+            with self.subTest(flags=flags):
+                done = subprocess.run(
+                    ["curl", "-gsS", "--max-time", "20", "-u", f"{USER}:{PASSWORD}", *flags,
+                     f"ftp://[::1]:{self.port}/blob.bin"], capture_output=True)
+                self.assertEqual((done.returncode, done.stderr), (0, b""))
+                self.assertEqual(done.stdout, PAYLOAD)
+
+    def test_log_names_the_client_of_either_family(self):
+        for host, _, _ in self.hosts():
+            ftp = self.login(host=host)
+            port = ftp.sock.getsockname()[1]
+            ftp.quit()
+            with open(os.path.join(self.tmp, "log")) as f:
+                shown = f"[{host}]" if ":" in host else host
+                self.assertIn(f" [{shown}:{port}] demo LOG_IN\n", f.read())
+
+    def greeting(self, host):
+        with socket.create_connection((host, self.port), 5) as sock:
+            return sock.recv(3).decode()
+
+    def test_access_rules(self):
+        # rules, reply to 127.0.0.1, reply to ::1
+        cases = [
+            ("", "431", "431"),
+            ("*.*.*.*", "220", "431"),
+            ("127.*.*.1", "220", "431"),
+            ("127.0.0.1", "220", "431"),
+            ("127.0.0.2", "431", "431"),
+            ("::/0", "431", "220"),
+            ("::1", "431", "220"),
+            ("0:0:0:0:0:0:0:1", "431", "220"),
+            ("::2", "431", "431"),
+            ("::2/127", "431", "431"),
+            ("::/127", "431", "220"),
+            ("::1/128", "431", "220"),
+            ("0.0.0.0/0", "220", "431"),
+            ("127.0.0.0/8", "220", "431"),
+            ("127.0.0.2/31", "431", "431"),
+            ("127.0.0.0/31", "220", "431"),
+            ("10.0.0.0/8\n\n::3\n127.0.0.1/32\n::1", "220", "220"),
+            ("::/129\n0.0.0.0/33\n::/\n0.0.0.0/\n/0\n::/-0\n::/0x\n::/ 0\n*.*.*.*/0\n:\n::/0000", "431", "431"),
+        ]
+        for rules, v4, v6 in cases:
+            with open(os.path.join(self.conf, "access.txt"), "w") as f:
+                f.write(rules + "\n")
+            with self.subTest(rules=rules):
+                self.assertEqual(self.greeting(HOST), v4)
+                if HAS_IPV6:
+                    self.assertEqual(self.greeting(HOST6), v6)
+
+    @unittest.skipUnless(HAS_IPV6, "needs ::1")
+    def test_port_taken_on_one_family_is_an_error(self):
+        for family, host in ((socket.AF_INET, HOST), (socket.AF_INET6, HOST6)):
+            with self.subTest(host=host), socket.socket(family) as taken:
+                if family == socket.AF_INET6:
+                    taken.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                taken.bind(("", 0))
+                taken.listen()
+                done = subprocess.run([SRV, str(taken.getsockname()[1])], cwd=self.conf,
+                                      capture_output=True, text=True, timeout=10)
+                self.assertEqual((done.returncode, done.stderr), (1, "bind() error!!\n"))
+
+    def test_address_helpers(self):
+        out = os.path.join(self.tmp, "addr_check")
+        subprocess.run([*os.environ.get("CC", "cc").split(), "-std=gnu11", "-Wall", "-Werror", "-Isrc/common",
+                        "-o", out, "tests/addr_check.c", "src/common/addr.c"], cwd=ROOT, check=True)
+        done = subprocess.run([out], capture_output=True, text=True, timeout=15)
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
 
 
 class SandboxTests(FtpTestCase):
@@ -1109,7 +1342,7 @@ class MetadataTests(FtpTestCase):
 
     def test_feat_advertises_extensions(self):
         feat = self.login().sendcmd("FEAT")
-        for name in ("EPSV", "PASV", "MDTM", "REST STREAM", "SIZE"):
+        for name in ("EPRT", "EPSV", "PASV", "MDTM", "REST STREAM", "SIZE"):
             self.assertIn(name, feat)
 
     def test_unknown_command_gets_a_reply(self):

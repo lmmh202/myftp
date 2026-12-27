@@ -42,7 +42,7 @@ int execMdtm(int connfd, const char *name) {
 /** FEAT: advertise extensions with a multi-line 211 reply. */
 int execFeat(int connfd) {
     static const char feat[] =
-        "211-Features:\r\n EPSV\r\n PASV\r\n MDTM\r\n REST STREAM\r\n"
+        "211-Features:\r\n EPRT\r\n EPSV\r\n PASV\r\n MDTM\r\n REST STREAM\r\n"
         " SIZE\r\n211 End\r\n";
 
     return writeFull(connfd, feat, sizeof(feat) - 1);
