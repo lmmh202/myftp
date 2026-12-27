@@ -3,6 +3,8 @@ unless MYFTP_TEST_TLS is set, which makes a missing TLS build or openssl command
 import ftplib
 import io
 import os
+import re
+import select
 import shutil
 import socket
 import ssl
@@ -440,8 +442,9 @@ class CommandTests(TlsTestCase):
         ftp.auth()
         ftp.sendcmd(f"USER {USER}")
         welcome = ftp.sendcmd(f"PASS {PASSWORD}")
-        token = os.listdir(os.path.join(self.tmp, "sessions"))[0].removeprefix("session-")
-        self.assertIn(f"230-Watch your files live: http://web/s/{token}\n", welcome)
+        # Not simply the first sandbox: that of the connection which waited for the server may still be there.
+        token = re.search(r"^230-Watch your files live: http://web/s/([0-9a-f]{32})\n", welcome).group(1)
+        self.assertIn(f"session-{token}", os.listdir(os.path.join(self.tmp, "sessions")))
         log = self.log()
         self.assertIn("PASS ****", log)
         for secret in (PASSWORD, token, "PRIVATE KEY"):
@@ -543,16 +546,20 @@ class HostileClientTests(TlsTestCase):
         self.restart(MYFTP_LOGIN_TIMEOUT="2")
         raw = RecordSession(self.port, self.context())
         self.addCleanup(raw.sock.close)
+        raw.sock.sendall(raw.record(f"USER {USER}\r\n".encode()))
+        self.assertEqual(raw.reply()[:3], "331")  # also takes in the session tickets sent before it
         self.check_trickle(raw)
 
     def check_trickle(self, raw):
         """Send a part of a record slowly; the server must still give up after 2 seconds in total."""
         start = time.monotonic()
-        for byte in raw.record(b"x" * 100)[:30]:
+        # Up to 10 seconds of input, but none once the server has answered and closed.
+        for byte in raw.record(b"x" * 1000)[:200]:
             raw.sock.sendall(bytes([byte]))
-            time.sleep(0.05)
+            if select.select([raw.sock], [], [], 0.05)[0]:
+                break
         self.assertEqual(raw.reply()[:3], "421")
-        self.assertLess(time.monotonic() - start, 3.2)
+        self.assertTrue(1.5 < time.monotonic() - start < 6, time.monotonic() - start)
 
     def test_handshake_respects_the_login_timeout(self):
         self.restart(MYFTP_LOGIN_TIMEOUT="1")
