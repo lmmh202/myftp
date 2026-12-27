@@ -110,7 +110,7 @@ sequenceDiagram
 | `MYFTP_QUOTA` | 세션별 격리 폴더의 용량, 바이트 단위 (기본 10MB) |
 | `MYFTP_SANDBOX_GRACE`, `MYFTP_SANDBOX_MAX_ENDED` | 접속 종료 후 격리 폴더를 남겨 두는 시간(초, 0이면 즉시 삭제)과 개수 (기본 600, 20) |
 | `MYFTP_WEB_URL` | 세션 전용 웹 링크의 주소. 지정하면 로그인 응답에 `<주소>/s/<토큰>`을 알려 줌 (`MYFTP_SANDBOX` 필요) |
-| `MYFTP_LOG` | 로그 파일 경로 (기본은 `srv` 실행 파일 옆의 `logfile`) |
+| `MYFTP_LOG` | 로그 파일 경로 (기본은 `srv` 실행 파일 옆의 `logfile`). 시작할 때 한 번만 열므로 파일을 교체하면 서버를 다시 시작해야 함 |
 | `MYFTP_MAX_CLIENTS`, `MYFTP_MAX_PER_IP` | 전체, IP별 동시 접속 수 (기본 20, 3) |
 | `MYFTP_IDLE_TIMEOUT`, `MYFTP_DATA_TIMEOUT` | 제어 연결 유휴, 데이터 전송 정체 허용 시간, 초 단위 (기본 300, 60) |
 

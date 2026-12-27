@@ -35,7 +35,7 @@ CI runs on Ubuntu and macOS. Ubuntu's gcc reports `warn_unused_result` as an err
 
 ### Server
 
-- The server `fork`s per connection, and each child handles one session. Per-session state lives in the single `gSession` (`struct session` in `src/server/session.h`); because each session is its own process, there is no locking. Only `gListenfd` and `gLogPath` are process-wide.
+- The server `fork`s per connection, and each child handles one session. Per-session state lives in the single `gSession` (`struct session` in `src/server/session.h`); because each session is its own process, there is no locking. Only `gListenfd` is process-wide.
 - The parent (`main.c`) tracks live sessions in a slot table and refuses connections over `MYFTP_MAX_CLIENTS`/`MYFTP_MAX_PER_IP` with `421`. Touch that table only from the main loop: the handler for `SIGCHLD`, `SIGTERM` and `SIGINT` only sets a flag and writes to a pipe that the loop polls together with the listening socket, and the loop then calls `waitpid`. Never log or use stdio in a signal handler. Signals are blocked only around `fork`, until the child has dropped the parent's handlers.
 - `SIGTERM` and `SIGINT` stop the server: the parent kills the live sessions, deletes every sandbox (no parent would be left to expire them) and logs `Server is terminated`.
 - Sessions close after `MYFTP_IDLE_TIMEOUT` without a command, and data sockets fail after `MYFTP_DATA_TIMEOUT` without progress.

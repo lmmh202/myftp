@@ -2,7 +2,6 @@
 
 #include "session.h"
 
-char gLogPath[PATH_LEN + 300];       // absolute path to logfile beside srv binary
 int gListenfd = -1;                  // parent listen socket; -1 if closed
 
 struct session gSession = {

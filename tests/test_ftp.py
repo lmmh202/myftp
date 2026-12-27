@@ -1345,6 +1345,15 @@ class CommandLineTests(FtpTestCase):
         self.assertTrue(raw.send("EPSV  ").startswith("229"))
         self.assertTrue(raw.send("PWD ").startswith("257"))
 
+    def test_log_is_opened_once(self):
+        # Sessions write to the parent's descriptor, so the file may even move.
+        moved = os.path.join(self.tmp, "moved")
+        os.rename(os.path.join(self.tmp, "log"), moved)
+        self.raw().send("NOOP")
+        with open(moved) as f:
+            self.assertIn(" demo NOOP\n", f.read())  # logged before the reply is sent
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "log")))
+
     @unittest.skipUnless(sys.platform == "linux", "needs /proc for a file that fails to read")
     def test_file_read_error_is_not_reported_as_complete(self):
         self.proc.terminate()

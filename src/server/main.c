@@ -314,7 +314,7 @@ int main(int argc, char **argv) {
     sPoll[POLL_LISTEN].fd = gListenfd;
     sPoll[POLL_LISTEN].events = POLLIN;
 
-    initLogPath();
+    openLog();
     if (initSandboxes() < 0) {
         writeStrFd(STDERR_FILENO, "MYFTP_SANDBOX error: cannot create it, its path is too long, or it is inside MYFTP_ROOT\n");
         closeListeners();
