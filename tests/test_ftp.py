@@ -1147,7 +1147,8 @@ class LimitTests(FtpTestCase):
         self.restart(MYFTP_LOGIN_TIMEOUT="1")
         sock, _ = self.greeting()
         sock.settimeout(0.5)
-        with self.assertRaises(TimeoutError):  # until the server is stuck in a write
+        # Until the server is stuck in a write or, with large buffers, has already hung up.
+        with self.assertRaises((TimeoutError, ConnectionError)):
             while True:
                 sock.sendall(b"USER x\r\n" * 1000)
         start = time.monotonic()
