@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <poll.h>
 #include <sys/time.h>
+#include "addr.h"
 #include "io.h"
 #include "sha256.h"
 
@@ -34,10 +35,9 @@
 #define USER_NAME_LEN 64
 #define LOG_NAME "logfile"
 #define PASV_ACCEPT_TIMEOUT_MS 10000
+#define PORT_CONNECT_TIMEOUT_MS 10000
 #define PATH_FOLLOW 0
 #define PATH_ENTRY 1
-#define PORT_SYNTAX (-2)
-#define PORT_REFUSED (-3)
 #define SANDBOX_DEFAULT_QUOTA (10 * 1024 * 1024)
 #define SANDBOX_MAX_ENTRIES 100
 #define SANDBOX_TOKEN_BYTES 16
@@ -46,9 +46,11 @@
 #define SWEEP_INTERVAL_MS 30000
 #define STORE_QUOTA (-2)
 #define DEFAULT_MAX_CLIENTS 20
-#define DEFAULT_MAX_PER_IP 3
+#define DEFAULT_MAX_PER_IP 6
+#define DEFAULT_BUSY_PER_IP 3
 #define MAX_CLIENTS_CAP 256
 #define DEFAULT_IDLE_TIMEOUT_S 300
+#define DEFAULT_LOGIN_TIMEOUT_S 60
 #define DEFAULT_DATA_TIMEOUT_S 60
 #define AUTH_FAIL_DELAY_S 1
 #define AUTH_MAX_FAILS 3
@@ -57,19 +59,20 @@
 #define PW_MAX_ITERATIONS 5000000
 #define PW_MAX_LEN 1024
 
-extern int gListenfd;
-
 // State of the one client session handled by this forked process.
 struct session {
     int connfd;                      // client control socket; -1 if none
     int dataConnfd;                  // active data socket after PORT
     int pasvListenfd;                // passive listener awaiting the client
+    int epsvOnly;                    // 1 after EPSV ALL (RFC 2428)
     off_t restOffset;                // pending REST offset for next transfer
     char transferType;               // 'I' binary, 'A' ascii
     int loggedIn;
+    long long loginDeadline;         // monotonicMs() at which a login is too late
     int authFailCount;
     char clientUser[USER_NAME_LEN];
-    char clientIp[32];               // client IPv4 string for logging
+    struct sockaddr_storage peer;    // client address of the control connection
+    char clientIp[INET6_ADDRSTRLEN + 2]; // its text for the log only, IPv6 in brackets
     unsigned short clientPort;       // client TCP port for logging
     time_t sessionStart;             // session start time for LOG_OUT duration
     char rnfrBuf[PATH_LEN];          // path saved between RNFR and RNTO
@@ -99,12 +102,12 @@ int confineSession(void);
 // session.c
 void splitCmd(char *line, char **cmd, char **arg);
 int dispatchFtpCmd(int connfd, char *cmd, char *arg);
-void processClientSession(int connfd, const struct sockaddr_in *cliaddr);
+void processClientSession(int connfd, const struct sockaddr_storage *peer);
 
 // auth.c
 int ipOctetMatch(const char *patternOct, const char *clientOct);
 int ipPatternMatch(const char *pattern, const char *clientIp);
-int checkClientAccess(const char *clientIp);
+int checkClientAccess(const struct sockaddr_storage *client);
 int checkPasswdFile(void);
 int userMatch(const char *user, const char *passwd);
 int readMotdWelcome(char *out, size_t outSz);
@@ -140,7 +143,7 @@ int attachDataConn(void);
 void setDataTimeout(int fd);
 int execPasv(int connfd, int extended, const char *arg);
 char *convertStrToAddr(char *str, unsigned int *port);
-int execPort(const char *arg);
+int execPort(int connfd, int extended, const char *arg);
 
 // transfer.c
 int execRest(int connfd, const char *arg);

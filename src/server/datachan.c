@@ -32,9 +32,8 @@ void setDataTimeout(int fd) {
 /** Accept the passive connection, ignoring peers other than the control client. */
 int attachDataConn(void) {
     struct pollfd pfd;
-    struct sockaddr_in peer;
+    struct sockaddr_storage peer;
     socklen_t peerLen;
-    char peerIp[INET_ADDRSTRLEN];
     int fd;
     int n;
 
@@ -61,8 +60,7 @@ int attachDataConn(void) {
         if (fd < 0) {
             return -1;
         }
-        if (inet_ntop(AF_INET, &peer.sin_addr, peerIp, sizeof(peerIp)) != NULL &&
-            strcmp(peerIp, gSession.clientIp) == 0) {
+        if (sameHost(&peer, &gSession.peer)) {
             break;
         }
         close(fd);
@@ -85,7 +83,7 @@ static int envPort(const char *name) {
 
 /** Bind a passive listener on the control address; returns its port or -1. */
 static int openPasvListener(int connfd) {
-    struct sockaddr_in addr;
+    struct sockaddr_storage addr;
     socklen_t len;
     int fd;
     int opt;
@@ -103,7 +101,7 @@ static int openPasvListener(int connfd) {
         return -1;
     }
 
-    fd = socket(PF_INET, SOCK_STREAM, 0);
+    fd = socket(addr.ss_family, SOCK_STREAM, 0);
     if (fd < 0) {
         return -1;
     }
@@ -121,8 +119,8 @@ static int openPasvListener(int connfd) {
     start = (int)((unsigned)getpid() + (unsigned)time(NULL)) % span;
     bound = 0;
     for (i = 0; i < span && !bound; i++) {
-        addr.sin_port = htons((unsigned short)(minPort + (start + i) % span));
-        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+        setAddrPort(&addr, (unsigned short)(minPort + (start + i) % span));
+        if (bind(fd, (struct sockaddr *)&addr, addrLen(&addr)) == 0) {
             bound = 1;
         }
     }
@@ -135,7 +133,20 @@ static int openPasvListener(int connfd) {
     }
 
     gSession.pasvListenfd = fd;
-    return (int)ntohs(addr.sin_port);
+    return (int)addrPort(&addr);
+}
+
+/** Return the EPSV/EPRT protocol number of the control connection (RFC 2428). */
+static const char *controlProtocol(void) {
+    return gSession.peer.ss_family == AF_INET6 ? "2" : "1";
+}
+
+/** Refuse a protocol other than that of the control connection. */
+static int sendWrongProtocol(int connfd) {
+    char msg[64];
+
+    snprintf(msg, sizeof(msg), "Network protocol not supported, use (%s).", controlProtocol());
+    return sendReply(connfd, 522, msg);
 }
 
 /** PASV (227) and EPSV (229): open a listener and tell the client its port. */
@@ -147,8 +158,18 @@ int execPasv(int connfd, int extended, const char *arg) {
     unsigned char *ip;
     int port;
 
-    if (extended && arg != NULL && strcmp(arg, "1") != 0) {
-        return sendReply(connfd, 522, "Network protocol not supported, use (1).");
+    if (extended && arg != NULL && strcasecmp(arg, "ALL") == 0) {
+        gSession.epsvOnly = 1;
+        return sendReply(connfd, 200, "Only EPSV is accepted from now on.");
+    }
+    if (extended && arg != NULL && strcmp(arg, controlProtocol()) != 0) {
+        return sendWrongProtocol(connfd);
+    }
+    if (!extended && gSession.epsvOnly) {
+        return sendReply(connfd, 503, "PASV is not allowed after EPSV ALL.");
+    }
+    if (!extended && gSession.peer.ss_family != AF_INET) {
+        return sendReply(connfd, 522, "PASV supports only IPv4, use EPSV.");
     }
 
     port = openPasvListener(connfd);
@@ -220,49 +241,119 @@ char *convertStrToAddr(char *str, unsigned int *port) {
 }
 
 /**
- * Connect to the client's data port for active mode. Returns 0, PORT_SYNTAX
- * for a malformed argument, PORT_REFUSED for a target other than the client
- * itself (FTP bounce, RFC 2577), or -1 if the connection fails.
+ * Parse an EPRT argument, <d>protocol<d>address<d>port<d> with any delimiter
+ * (RFC 2428). Returns 0, 501 if it is malformed or 522 if the protocol is not
+ * that of the control connection.
  */
-int execPort(const char *arg) {
-    unsigned int dataPort;           // client data port from PORT h1,...,p1,p2
-    char *hostIp;                    // client IPv4 from the PORT argument
-    struct sockaddr_in dataAddr;
-    struct in_addr clientAddr;
-    int datafd;                      // socket connected to client data port
+static int parseEprt(const char *arg, struct sockaddr_storage *out) {
     char work[BUF_SIZE];
+    char *field[3];
+    char *p = work;
+    int port;
+    int i;
 
-    strncpy(work, arg, sizeof(work) - 1);
-    work[sizeof(work) - 1] = '\0';
-
-    hostIp = convertStrToAddr(work, &dataPort);
-    if (hostIp[0] == '\0') {
-        return PORT_SYNTAX;
+    if (arg[0] <= ' ' || arg[0] > '~' || strlen(arg) >= sizeof(work)) {
+        return 501;
+    }
+    strcpy(work, arg + 1);
+    for (i = 0; i < 3; i++) {
+        field[i] = p;
+        p = strchr(p, arg[0]);
+        if (p == NULL) {
+            return 501;
+        }
+        *p++ = '\0';
+    }
+    if (*p != '\0' || field[0][0] == '\0' ||
+        strspn(field[0], "0123456789") != strlen(field[0])) {
+        return 501;
+    }
+    if (strcmp(field[0], controlProtocol()) != 0) {
+        return 522;
     }
 
-    memset(&dataAddr, 0, sizeof(dataAddr));
-    if (inet_pton(AF_INET, hostIp, &dataAddr.sin_addr) <= 0 ||
-        inet_pton(AF_INET, gSession.clientIp, &clientAddr) <= 0 ||
-        dataAddr.sin_addr.s_addr != clientAddr.s_addr || dataPort < 1024) {
-        return PORT_REFUSED;
+    if (parseAddr(field[1], out) < 0 || out->ss_family != gSession.peer.ss_family ||
+        strlen(field[2]) > 5 || strspn(field[2], "0123456789") != strlen(field[2])) {
+        return 501;
+    }
+    port = atoi(field[2]);
+    if (port < 1 || port > 65535) {
+        return 501;
+    }
+    setAddrPort(out, (unsigned short)port);
+    return 0;
+}
+
+/** Parse a PORT argument, h1,h2,h3,h4,p1,p2. Returns 0, or 501 if it is malformed. */
+static int parsePort(const char *arg, struct sockaddr_storage *out) {
+    char work[BUF_SIZE];
+    unsigned int port;
+
+    snprintf(work, sizeof(work), "%s", arg);
+    if (parseAddr(convertStrToAddr(work, &port), out) < 0) {
+        return 501;
+    }
+    setAddrPort(out, (unsigned short)port);
+    return 0;
+}
+
+/**
+ * PORT and EPRT: connect to the client's data port for active mode. The address
+ * in the argument is only compared with the control connection's peer, never
+ * dialled, so the server cannot be sent elsewhere (FTP bounce, RFC 2577).
+ */
+int execPort(int connfd, int extended, const char *arg) {
+    const char *cmd = extended ? "EPRT" : "PORT";
+    int isIpv4 = gSession.peer.ss_family == AF_INET;
+    struct sockaddr_storage target;  // what the client asked for
+    struct sockaddr_storage addr;    // what is dialled
+    struct sockaddr_storage local;
+    socklen_t localLen = sizeof(local);
+    char ip[INET6_ADDRSTRLEN];
+    char msg[256];
+    int rc;
+
+    if (gSession.epsvOnly) {
+        snprintf(msg, sizeof(msg), "%s is not allowed after EPSV ALL.", cmd);
+        return sendReply(connfd, 503, msg);
+    }
+    if (!extended && !isIpv4) {
+        return sendReply(connfd, 522, "PORT supports only IPv4, use EPRT.");
+    }
+
+    if (arg == NULL) {
+        arg = "";
+    }
+    rc = extended ? parseEprt(arg, &target) : parsePort(arg, &target);
+    if (rc == 522) {
+        return sendWrongProtocol(connfd);
+    }
+    if (rc != 0) {
+        snprintf(msg, sizeof(msg), "Syntax error in %s arguments.", cmd);
+        return sendReply(connfd, rc, msg);
+    }
+    if (!sameHost(&target, &gSession.peer) || addrPort(&target) < 1024) {
+        addrToStr(&gSession.peer, ip, sizeof(ip));
+        snprintf(msg, sizeof(msg), "%s must use your own address %s and a port of 1024 or above; "
+                 "behind NAT use %s.", cmd, ip, isIpv4 ? "PASV or EPSV" : "EPSV");
+        return sendReply(connfd, 500, msg);
     }
 
     closeDataConn();
 
-    datafd = socket(PF_INET, SOCK_STREAM, 0);
-    if (datafd < 0) {
-        return -1;
+    addr = gSession.peer;
+    setAddrPort(&addr, addrPort(&target));
+    // Leave from the address the client knows, so it can tell who is connecting.
+    if (getsockname(connfd, (struct sockaddr *)&local, &localLen) == 0) {
+        gSession.dataConnfd = connectAddr(&addr, &local, PORT_CONNECT_TIMEOUT_MS);
+    }
+    if (gSession.dataConnfd < 0) {
+        snprintf(msg, sizeof(msg), "Cannot connect to your data port; behind NAT or a firewall use %s.",
+                 isIpv4 ? "PASV or EPSV" : "EPSV");
+        return sendReply(connfd, 425, msg);
     }
 
-    dataAddr.sin_family = PF_INET;
-    dataAddr.sin_port = htons((unsigned short)dataPort);
-
-    if (connect(datafd, (struct sockaddr *)&dataAddr, sizeof(dataAddr)) < 0) {
-        close(datafd);
-        return -1;
-    }
-
-    setDataTimeout(datafd);
-    gSession.dataConnfd = datafd;
-    return 0;
+    setDataTimeout(gSession.dataConnfd);
+    snprintf(msg, sizeof(msg), "%s command performed successfully.", cmd);
+    return sendReply(connfd, 200, msg);
 }

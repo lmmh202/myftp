@@ -8,7 +8,7 @@ services:
       MYFTP_WEB_URL: http://127.0.0.1:8080
     ports:
       - "2121:2121"
-      - "30000-30009:30000-30009"
+      - "30000-30019:30000-30019"
     volumes:
       - sessions:/sessions
 

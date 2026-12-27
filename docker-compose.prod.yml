@@ -20,7 +20,9 @@ services:
       MYFTP_CONFINE: require
     ports:
       - "2121:2121"
-      - "30000-30009:30000-30009"
+      - "30000-30019:30000-30019"
+    networks:
+      - ftp
     read_only: true
     volumes:
       - sessions:/sessions
@@ -65,5 +67,10 @@ volumes:
       o: size=512m,uid=10001,gid=10001,mode=0700
 
 networks:
+  # With IPv6 inside the network, the server sees the real address of IPv6 clients. Without it,
+  # Docker's proxy would bring them all in over IPv4 from one address, sharing one limit.
+  # No subnet is set, which needs Docker 27 or later.
+  ftp:
+    enable_ipv6: true
   proxy:
     external: true
