@@ -17,6 +17,7 @@
 #include <poll.h>
 #include "addr.h"
 #include "io.h"
+#include "net.h"
 
 #define BUF_SIZE 1024
 #define FTP_LINE_CAP 4097            // longest command line the server takes, CRLF and NUL included
@@ -29,6 +30,8 @@
 #define LAST_CONNECT_TIMEOUT_MS 10000
 #define DATA_CONNECT_TIMEOUT_MS 10000 // passive mode: connect to the server
 #define ACCEPT_TIMEOUT_MS 10000      // active mode: wait for the server to connect
+#define TLS_HANDSHAKE_TIMEOUT_MS 10000
+#define UPLOAD_END_TIMEOUT_MS 10000  // TLS: wait for the server to take the end of an upload
 #define KEEPALIVE_S 60               // NOOP interval while waiting for input
 #define KEEPALIVE_MAX_S (30 * 60)    // stop keeping an unattended session alive
 
@@ -70,6 +73,11 @@ unsigned short pickDataPort(int listenfd, struct sockaddr_storage *addr);
 int listenDataPort(void);
 int acceptDataConn(int listenfd, int *code);
 int setupDataPassive(void);
+
+// secure.c
+int prepareTls(const char *caFile);
+int secureControlConn(const char *host);
+int secureDataConn(int fd);
 
 // transfer.c
 mode_t getCreateMode(void);

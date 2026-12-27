@@ -81,14 +81,6 @@ static int isServerHost(const struct sockaddr_storage *peer) {
     return getpeername(gSockfd, (struct sockaddr *)&server, &len) == 0 && sameHost(peer, &server);
 }
 
-/** Milliseconds on a clock that never jumps. */
-static long long nowMs(void) {
-    struct timespec ts;
-
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
 /**
  * Active mode, after the transfer command: wait for the server to connect.
  * Some servers connect at PORT, some after the command, and some only answer
@@ -100,8 +92,9 @@ int acceptDataConn(int listenfd, int *code) {
     struct pollfd pfds[2];
     struct sockaddr_storage peer;
     socklen_t len;
-    long long deadline = nowMs() + ACCEPT_TIMEOUT_MS;
+    long long deadline = monotonicMs() + ACCEPT_TIMEOUT_MS;
     long long left;
+    int pending;
     int fd;
     int n;
 
@@ -110,12 +103,14 @@ int acceptDataConn(int listenfd, int *code) {
     pfds[1].fd = gSockfd;
     pfds[1].events = POLLIN;
     while (!gSigint) {
-        left = deadline - nowMs();
-        n = poll(pfds, 2, left > 0 ? (int)left : 0);
+        left = deadline - monotonicMs();
+        // A reply that TLS has already decrypted is invisible to poll.
+        pending = netPending(gSockfd);
+        n = poll(pfds, 2, left > 0 && !pending ? (int)left : 0);
         if (n < 0 && errno == EINTR) {
             continue;
         }
-        if (n <= 0) {
+        if (n <= 0 && !pending) {
             writeError("Error: the server opened no data connection\n");
             gAbandonedXfer = 1;
             return -1;
@@ -131,7 +126,7 @@ int acceptDataConn(int listenfd, int *code) {
                 writeError("Ignored a data connection that is not from the server.\n");
                 close(fd);
             }
-        } else if (pfds[1].revents != 0) {
+        } else if (pending || pfds[1].revents != 0) {
             *code = readReplyCode();
             if (*code / 100 != 1) {
                 return -1;

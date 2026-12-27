@@ -29,8 +29,8 @@ int runDataReceive(int dataConnfd, int outFd, size_t *totalBytes) {
     ssize_t nRead;
     int targetFd = (outFd >= 0) ? outFd : STDOUT_FILENO;
 
-    while ((nRead = read(dataConnfd, dataBuf, sizeof(dataBuf))) != 0) {
-        if (nRead < 0) {
+    while ((nRead = netRead(dataConnfd, dataBuf, sizeof(dataBuf))) != 0) {
+        if (nRead < 0 || gSigint) {
             if (errno == EINTR && !gSigint) {
                 continue;
             }
@@ -51,7 +51,7 @@ int runDataSend(int dataConnfd, int inFd, size_t *totalBytes) {
     ssize_t nRead;
 
     while ((nRead = read(inFd, dataBuf, sizeof(dataBuf))) > 0) {
-        if (writeFull(dataConnfd, dataBuf, (size_t)nRead) < 0) {
+        if (gSigint || netWriteFull(dataConnfd, dataBuf, (size_t)nRead) < 0) {
             return reportDataError();
         }
         *totalBytes += (size_t)nRead;
@@ -59,6 +59,9 @@ int runDataSend(int dataConnfd, int inFd, size_t *totalBytes) {
     if (nRead < 0) {
         writeErrno("cannot read local file");
         return XFER_LOCAL;
+    }
+    if (netFinish(dataConnfd, UPLOAD_END_TIMEOUT_MS) < 0) {
+        return reportDataError();
     }
     return XFER_OK;
 }
@@ -112,13 +115,13 @@ static int tryDataFtpCmd(const char *ftpLine, int outFd, int inFd,
         snprintf(offsetArg, sizeof(offsetArg), "%lld", (long long)offset);
         if (formatFtpLine(restLine, sizeof(restLine), "REST", offsetArg) < 0 ||
             sendFtpLine(restLine) != 350) {
-            close(gPassive ? dataConnfd : listenfd);
+            netClose(gPassive ? dataConnfd : listenfd, 0);
             return XFER_FAILED;
         }
     }
 
     if (startFtpLine(ftpLine) < 0) {
-        close(gPassive ? dataConnfd : listenfd);
+        netClose(gPassive ? dataConnfd : listenfd, 0);
         writeError("Error: socket I/O failed\n");
         return XFER_FAILED;
     }
@@ -134,7 +137,7 @@ static int tryDataFtpCmd(const char *ftpLine, int outFd, int inFd,
     }
     if (code / 100 != 1) {
         if (dataConnfd >= 0) {
-            close(dataConnfd);
+            netClose(dataConnfd, 0);
         }
         if (code < 0) {
             writeError("Error: socket I/O failed\n");
@@ -143,6 +146,11 @@ static int tryDataFtpCmd(const char *ftpLine, int outFd, int inFd,
     }
 
     // From here on both modes are the same: a 1xx reply was read and dataConnfd is connected.
+    if (secureDataConn(dataConnfd) < 0) {
+        netClose(dataConnfd, 0);
+        readReplyCode();             // the server's own report of the failure
+        return XFER_FAILED;
+    }
 
     // Create the local file only now, so a failed RETR leaves no file.
     if (saveName != NULL) {
@@ -153,7 +161,7 @@ static int tryDataFtpCmd(const char *ftpLine, int outFd, int inFd,
             if (savedFd >= 0) {
                 close(savedFd);
             }
-            close(dataConnfd);
+            netClose(dataConnfd, 0);
             finishDataCmd(XFER_LOCAL, 0, 0);
             return XFER_FAILED;
         }
@@ -170,7 +178,7 @@ static int tryDataFtpCmd(const char *ftpLine, int outFd, int inFd,
         writeErrno("cannot write local file");
         status = XFER_LOCAL;
     }
-    close(dataConnfd);
+    netClose(dataConnfd, status == XFER_OK);
 
     return finishDataCmd(status, totalBytes, inFd >= 0);
 }

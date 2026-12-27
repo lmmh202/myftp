@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -13,6 +14,22 @@ static struct {
     int fd;
     struct tlsConn *conn;
 } sTls[2];
+
+static const volatile sig_atomic_t *sInterrupt; // set by netSetInterrupt
+
+/**
+ * From now on let a signal handler end every wait on a TLS connection, which
+ * then fails with EINTR, by setting flag. Without this call, as in the server,
+ * signals do not end a wait.
+ */
+void netSetInterrupt(const volatile sig_atomic_t *flag) {
+    sInterrupt = flag;
+}
+
+/** Return whether the flag of netSetInterrupt is set. */
+int netInterrupted(void) {
+    return sInterrupt != NULL && *sInterrupt;
+}
 
 /** Return the TLS connection on a descriptor, or NULL if it is plain. */
 static struct tlsConn *findTls(int fd) {
@@ -93,7 +110,7 @@ ssize_t netReadWithin(int fd, void *buf, size_t len, long long timeoutMs) {
             }
             continue;                // only a part of a TLS record has arrived
         }
-        if (n < 0 && errno != EINTR) {
+        if (n < 0 && (errno != EINTR || netInterrupted())) {
             return -1;
         }
     }
@@ -106,6 +123,30 @@ int netWriteFull(int fd, const void *buf, size_t len) {
     struct tlsConn *conn = findTls(fd);
 
     return conn != NULL ? tlsWriteFull(conn, buf, len) : writeFull(fd, buf, len);
+}
+
+/**
+ * After an upload: tell the peer that everything was sent, and read until it
+ * ends its side too, for at most timeoutMs. Closing a socket that has unread
+ * bytes, such as a session ticket or the peer's own end, resets the connection
+ * and may destroy what the peer has not read yet. Does nothing on a plain
+ * connection, which a close ends. Returns -1 if the end could not be sent.
+ */
+int netFinish(int fd, long long timeoutMs) {
+    struct tlsConn *conn = findTls(fd);
+    long long deadline = monotonicMs() + timeoutMs;
+    char rest[1024];
+
+    if (conn == NULL) {
+        return 0;
+    }
+    if (tlsShutdown(conn) < 0) {
+        return -1;
+    }
+    shutdown(fd, SHUT_WR);
+    while (!netInterrupted() && netReadWithin(fd, rest, sizeof(rest), deadline - monotonicMs()) > 0) {
+    }
+    return 0;
 }
 
 /**

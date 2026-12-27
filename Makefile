@@ -3,7 +3,7 @@ CFLAGS ?= -O2 -g -Wall -Wextra -std=gnu11
 CPPFLAGS += -Isrc/common
 BUILD := build
 
-# make TLS=1 adds TLS to srv with OpenSSL. The default build uses no library.
+# make TLS=1 adds TLS to srv and cli with OpenSSL. The default build uses no library.
 ifneq ($(filter-out 0 1,$(TLS)),)
 $(error TLS must be 0 or 1)
 endif

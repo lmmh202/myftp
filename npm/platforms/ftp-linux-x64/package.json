@@ -5,7 +5,8 @@
   "os": ["linux"],
   "cpu": ["x64"],
   "files": [
-    "bin/myftp"
+    "bin/myftp",
+    "OPENSSL-LICENSE.txt"
   ],
   "license": "UNLICENSED",
   "repository": {

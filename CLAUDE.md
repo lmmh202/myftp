@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-An FTP server (`src/server/`) and client (`src/client/`) written in C with the POSIX socket API. The default build uses no external libraries; `make TLS=1` adds TLS to the server with OpenSSL, the only optional dependency. `web/viewer.py` is a small read-only web view of session sandboxes, written with the Python standard library only (no pip dependencies). Both link the helpers in `src/common/`. `make` writes objects to `build/` and the `srv` and `cli` binaries to the repository root, where the tests and `logfile` path expect them.
+An FTP server (`src/server/`) and client (`src/client/`) written in C with the POSIX socket API. The default build uses no external libraries; `make TLS=1` adds TLS to both with OpenSSL, the only optional dependency. `web/viewer.py` is a small read-only web view of session sandboxes, written with the Python standard library only (no pip dependencies). Both link the helpers in `src/common/`. `make` writes objects to `build/` and the `srv` and `cli` binaries to the repository root, where the tests and `logfile` path expect them.
 
 ## Commands
 
@@ -23,7 +23,8 @@ make clean && make CFLAGS="-O1 -g -Wall -Wextra -Werror -std=gnu11 -fsanitize=ad
 # Docker demo (demo / demo123, port 2121, passive ports 30000-30019)
 docker compose up --build
 
-# Build the client binary for an npm platform package (darwin, linux-x64, linux-arm64)
+# Build the client binary, with OpenSSL linked statically, for an npm platform package
+# (darwin, linux-x64, linux-arm64); darwin downloads OpenSSL into npm/.cache
 npm/build-client.sh darwin
 
 # Deploy the committed HEAD to the OCI instance (ports and DNS live in lmmh202/infra)
@@ -64,9 +65,12 @@ CI runs on Ubuntu and macOS, each with and without `TLS=1`. Both builds write th
 - `dispatchUserCmd` (`commands.c`) routes user commands to the `handle*` functions. Shared declarations and state are in `src/client/control.h`.
 - Input is read with `getline` and split by `tokenizeLine` (double quotes and backslash escapes; an unclosed quote or too many words sends nothing). Build every command that carries an argument with `formatFtpLine`, which refuses empty arguments, line breaks and overlong lines.
 - `cli [-u user[:password]] <host> [port]` takes a name or an address of either family and tries every address in turn (`connectTo`), 5 seconds each and 10 for the last. SIGINT gets its handler only once connected; before that it kills the client. While waiting at the prompt, it sends `NOOP` every `MYFTP_KEEPALIVE` seconds (default 60) for up to 30 minutes so the server's idle timeout does not end the session.
-- It is published to npm as `@lmmh202/ftp` (`npm/`): a JS wrapper that runs the prebuilt binary from the matching optional platform package and, with no arguments, logs in to the public demo. `.github/workflows/release.yml` builds and publishes on `v*` tags; versions in `npm/*/package.json` stay `0.0.0` in git and are set from the tag.
+- `-t` makes TLS mandatory and `-C <cafile>` adds trusted certificates and implies `-t`; both are refused in a build without TLS. `secure.c` sends `AUTH TLS` right after the greeting, then `PBSZ` and `PROT P`, all before `USER`. Any failure must end the client before a name or password is sent, and nothing may ever fall back to plain text, including the retry in passive mode. Without `-t` the client prints one "Not encrypted" line, the same in both builds.
+- `tlsConnect` always verifies the certificate against the host as typed (a name or an address). Data connections offer a copy of the control connection's session, which servers such as vsftpd require. `tlsLoadClient` looks for the system's certificates in several places, because a static binary was built elsewhere, and ignores `openssl.cnf`.
+- Use the `net*` functions for both channels. `netSetInterrupt` lets Ctrl-C end TLS waits; the server never calls it. After an upload `netFinish` reads until the server ends its side, because closing with unread bytes (session tickets) would reset the connection. `acceptDataConn` checks `netPending` before `poll`.
+- It is published to npm as `@lmmh202/ftp` (`npm/`): a JS wrapper that runs the prebuilt binary from the matching optional platform package and, with no arguments, logs in to the public demo with `-t`, so the demo server must support TLS before a release is tagged. OpenSSL fixes reach npm users only through a new release: raise `openssl_version` and its hash in `npm/build-client.sh` (macOS) and the Alpine image (Linux). Each platform package ships `OPENSSL-LICENSE.txt`. `.github/workflows/release.yml` builds and publishes on `v*` tags; versions in `npm/*/package.json` stay `0.0.0` in git and are set from the tag.
 - Passive mode is the default. The family of the control connection decides the commands: `PASV`/`PORT` on IPv4, `EPSV`/`EPRT` on IPv6. Passive data connections (`setupDataPassive`) go to the peer address of the control connection rather than the IP in the `PASV` reply (for NAT and Docker), leave from its local address, and are given up after 10 seconds.
-- `runDataFtpCmd` (`transfer.c`) runs a transfer. In active mode it listens, sends the transfer command and only then accepts (`acceptDataConn`), watching the listener and the control socket for up to 10 seconds. If no data moved, it switches the session to passive mode and retries once. Both modes meet after the `1xx` reply with a connected data socket.
+- `runDataFtpCmd` (`transfer.c`) runs a transfer. In active mode it listens, sends the transfer command and only then accepts (`acceptDataConn`), watching the listener and the control socket for up to 10 seconds. If no data moved, it switches the session to passive mode and retries once. Both modes meet after the `1xx` reply with a connected data socket, where `secureDataConn` does the TLS handshake, with the client on the client's side in active mode too.
 
 ### Tests
 

@@ -2,6 +2,8 @@ name: release
 
 # Publishes the C client to npm as @lmmh202/ftp when a version tag is pushed:
 #   git tag v0.1.0 && git push origin v0.1.0
+# The published client logs in to the demo with TLS only, so the demo server must already support
+# TLS before a tag is pushed.
 # Each platform package carries one prebuilt binary; @lmmh202/ftp picks the right one at run time.
 on:
   push:
@@ -23,15 +25,24 @@ jobs:
       - uses: actions/checkout@v4
       - if: matrix.target == 'linux-arm64'
         uses: docker/setup-qemu-action@v3
+      # The script checks the hash of the source on every run and rebuilds libraries that changed.
+      - if: matrix.target == 'darwin'
+        uses: actions/cache@v4
+        with:
+          path: npm/.cache
+          key: openssl-${{ matrix.target }}-${{ hashFiles('npm/build-client.sh') }}
       - run: npm/build-client.sh ${{ matrix.target }}
       - name: Smoke test
         run: |
           bin=npm/platforms/ftp-${{ matrix.target }}/bin/myftp
           case "${{ matrix.target }}" in
-            darwin) "$bin" 2>&1 | grep -q Usage ;;
-            linux-x64) docker run --rm -v "$PWD/$(dirname "$bin"):/b:ro" alpine:3.22.8 /b/myftp 2>&1 | grep -q Usage ;;
-            linux-arm64) docker run --rm --platform linux/arm64 -v "$PWD/$(dirname "$bin"):/b:ro" alpine:3.22.8 /b/myftp 2>&1 | grep -q Usage ;;
+            darwin) client=("$bin") ;;
+            linux-x64) client=(docker run --rm --platform linux/amd64 -v "$PWD/$(dirname "$bin"):/b:ro" alpine:3.22.8 /b/myftp) ;;
+            linux-arm64) client=(docker run --rm --platform linux/arm64 -v "$PWD/$(dirname "$bin"):/b:ro" alpine:3.22.8 /b/myftp) ;;
           esac
+          # Without TLS, -t is refused before the client tries to connect. This also needs the system's certificates.
+          "${client[@]}" 2>&1 | tee /dev/stderr | grep -q Usage
+          "${client[@]}" -t 127.0.0.1 1 2>&1 | tee /dev/stderr | grep -q "Cannot connect to 127.0.0.1"
       - uses: actions/upload-artifact@v4
         with:
           name: client-${{ matrix.target }}

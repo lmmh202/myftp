@@ -8,19 +8,24 @@ void onSigint(int signo) {
     gSigint = 1;
 }
 
+/** Close the control connection. */
+static void closeControlConn(void) {
+    netClose(gSockfd, 1);
+    gSockfd = -1;
+}
+
 /** Send QUIT on the control socket, best effort, before exit. */
 void cleanupSendQuit(void) {
     char lineBuf[BUF_SIZE];
 
     if (gSockfd >= 0) {
+        gSigint = 0;                 // wait for the reply, but let another Ctrl-C end that too
         writeStr("QUIT\n");
-        writeFull(gSockfd, "QUIT\r\n", 6);
+        netWriteFull(gSockfd, "QUIT\r\n", 6);
         if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) >= 0) {
             printReplyLine(lineBuf);
         }
-        shutdown(gSockfd, SHUT_RDWR);
-        close(gSockfd);
-        gSockfd = -1;
+        closeControlConn();
     }
 }
 
@@ -97,7 +102,7 @@ static int waitForInput(void) {
             return gSigint ? 0 : 1;
         }
         idle += interval;
-        if (writeFull(gSockfd, "NOOP\r\n", 6) < 0 ||
+        if (netWriteFull(gSockfd, "NOOP\r\n", 6) < 0 ||
             readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0 || getReplyCode(lineBuf) != 200) {
             writeError("\nConnection closed by the server.\n");
             return -1;
@@ -115,13 +120,22 @@ int main(int argc, char **argv) {
     char *tokv[MAX_TOKENS];          // tokenizeLine output, pointing into input
     char *user = NULL;               // from -u user[:password]
     char *pass = NULL;
+    const char *caFile = NULL;       // from -C
+    int useTls = 0;
     const char *port;
     int uargc;
     int rc;
     int code;
     int opt;
 
-    while ((opt = getopt(argc, argv, "u:")) != -1) {
+    while ((opt = getopt(argc, argv, "tC:u:")) != -1) {
+        if (opt == 't' || opt == 'C') {
+            useTls = 1;
+            if (opt == 'C') {
+                caFile = optarg;
+            }
+            continue;
+        }
         if (opt != 'u') {
             argc = 0;                // force the usage message
             break;
@@ -132,7 +146,7 @@ int main(int argc, char **argv) {
         }
     }
     if (argc - optind < 1 || argc - optind > 2) {
-        writeError("Usage: cli [-u user[:password]] <host> [port]\n");
+        writeError("Usage: cli [-t] [-C cafile] [-u user[:password]] <host> [port]\n");
         return 1;
     }
     port = (argc - optind == 2) ? argv[optind + 1] : "21";
@@ -141,6 +155,9 @@ int main(int argc, char **argv) {
     setvbuf(stdin, NULL, _IONBF, 0);
     signal(SIGPIPE, SIG_IGN);
 
+    if (useTls && prepareTls(caFile) < 0) {
+        return 1;
+    }
     if ((gSockfd = connectTo(argv[optind], port)) < 0) {
         return 1;
     }
@@ -154,27 +171,32 @@ int main(int argc, char **argv) {
         writeError("sigaction() error\n");
         return 1;
     }
+    netSetInterrupt(&gSigint);
 
     snprintf(connMsg, sizeof(connMsg), "Connected to %s.\n", argv[optind]);
     writeStr(connMsg);
 
     if (readReply(gSockfd, lineBuf, sizeof(lineBuf)) < 0) {
-        close(gSockfd);
-        gSockfd = -1;
+        closeControlConn();
         return 1;
     }
     printReplyLine(lineBuf);
     code = getReplyCode(lineBuf);
     if (code != 220) {
-        close(gSockfd);
-        gSockfd = -1;
+        closeControlConn();
         return 1;
     }
 
+    if (!useTls) {
+        writeError("Not encrypted: passwords and files are sent in clear. Use -t for TLS.\n");
+    } else if (secureControlConn(argv[optind]) < 0) {
+        closeControlConn();
+        return 1;
+    } else {
+        writeStr("Encrypted with TLS, and the server's certificate is valid.\n");
+    }
     if (ftpLogin(user, pass) < 0) {
-        shutdown(gSockfd, SHUT_RDWR);
-        close(gSockfd);
-        gSockfd = -1;
+        closeControlConn();
         return 1;
     }
     writeStr("Type \"help\" for commands.\n");
@@ -221,17 +243,13 @@ int main(int argc, char **argv) {
 
         rc = dispatchUserCmd(uargc, tokv);
         if (rc == 2) {
-            shutdown(gSockfd, SHUT_RDWR);
-            close(gSockfd);
-            gSockfd = -1;
+            closeControlConn();
             return 0;
         }
     }
 
     if (gSockfd >= 0) {
-        shutdown(gSockfd, SHUT_RDWR);
-        close(gSockfd);
-        gSockfd = -1;
+        closeControlConn();
     }
     return 0;
 }
