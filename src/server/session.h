@@ -57,7 +57,6 @@
 #define PW_MAX_ITERATIONS 5000000
 #define PW_MAX_LEN 1024
 
-extern char gLogPath[PATH_LEN + 300];
 extern int gListenfd;
 
 // State of the one client session handled by this forked process.
@@ -92,6 +91,11 @@ struct pwHash {
 // main.c
 int envPositive(const char *name, int def);
 
+// confine.c
+int initConfinement(void);
+pid_t forkSession(void);
+int confineSession(void);
+
 // session.c
 void splitCmd(char *line, char **cmd, char **arg);
 int dispatchFtpCmd(int connfd, char *cmd, char *arg);
@@ -122,7 +126,7 @@ int send550NotFound(int connfd, const char *arg);
 int send550NoSuchPath(int connfd, const char *arg);
 
 // log.c
-void initLogPath(void);
+void openLog(void);
 void logEvent(const char *comment);
 void logClient(const char *user, const char *comment);
 void logSessionOut(void);

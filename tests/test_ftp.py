@@ -63,6 +63,7 @@ def passwd_entry(user, password, iterations=1000):
 
 class FtpTestCase(unittest.TestCase):
     extra_env = {}  # server environment on top of MYFTP_ROOT; values may use {tmp}
+    wrapper = ()  # command prefix that starts the server
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="myftp-")
@@ -90,7 +91,7 @@ class FtpTestCase(unittest.TestCase):
                    MYFTP_MAX_PER_IP="64")
         env.update({k: v.format(tmp=self.tmp) for k, v in self.extra_env.items()})
         self.proc = subprocess.Popen(
-            [SRV, str(self.port)], cwd=self.conf, env=env,
+            [*self.wrapper, SRV, str(self.port)], cwd=self.conf, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(100):
             if self.proc.poll() is not None:
@@ -379,7 +380,7 @@ class ChangingTreeTests(FtpTestCase):
         first, second = self.login(), self.login()
         first.sendcmd("RNFR sub/x")
         second.rename("sub", "moved")
-        second.rename("outdir", "sub")
+        os.rename(self.path("outdir"), self.path("sub"))  # Landlock keeps clients from moving links
         self.assertTrue(self.reply(first, "RNTO stolen").startswith("550"))
         self.assertFalse(os.path.lexists(self.path("stolen")))
         self.assertTrue(os.path.exists(os.path.join(self.outside, "x")))
@@ -1091,6 +1092,145 @@ class PasswordTests(FtpTestCase):
         self.assertEqual((code, out, echo), (128 + signal.SIGINT, "", True))
 
 
+def build_c(out, *args):
+    """Compile a helper program for a test."""
+    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Isrc/common", "-Isrc/server",
+                    "-o", out, *args], cwd=ROOT, check=True)
+
+
+class ConfinementTests(FtpTestCase):
+    """What the server does about MYFTP_CONFINE, with and without Landlock."""
+
+    extra_env = {"MYFTP_LOG": "{tmp}/log", "MYFTP_SANDBOX": "{tmp}/sessions"}
+    ACTIVE = "Sessions are confined with Landlock ABI "
+    MISSING = "Landlock is not available"
+
+    def log(self):
+        with open(os.path.join(self.tmp, "log")) as f:
+            return f.read()
+
+    def restart(self, *wrapper, **env):
+        self.proc.terminate()
+        self.proc.wait()
+        os.remove(os.path.join(self.tmp, "log"))
+        self.wrapper = wrapper
+        self.extra_env = dict(self.extra_env, **env)
+        self.assertTrue(self.start_server())
+
+    def refusal(self, *wrapper, **env):
+        """Start a server that must refuse to run; return what it prints."""
+        done = subprocess.run(
+            [*wrapper, SRV, str(free_port())], cwd=self.conf, capture_output=True, text=True,
+            timeout=10, env=dict(os.environ, MYFTP_ROOT=self.data,
+                                 MYFTP_LOG=os.path.join(self.tmp, "refused"), **env))
+        self.assertEqual(done.returncode, 1, done.stderr)
+        return done.stderr
+
+    def blocker(self, first):
+        """A command prefix that hides the Landlock system calls from first (444-446) on."""
+        path = os.path.join(self.tmp, "blocker")
+        if not os.path.exists(path):
+            build_c(path, "tests/block_landlock.c")
+        return path, str(first)
+
+    def test_start_reports_the_confinement(self):
+        log = self.log()
+        self.assertEqual((self.ACTIVE in log) + (self.MISSING in log), 1, log)
+        if os.environ.get("MYFTP_TEST_LANDLOCK"):  # set where Landlock must work
+            self.assertIn(self.ACTIVE, log)
+
+    def test_require(self):
+        if self.ACTIVE in self.log():
+            self.restart(MYFTP_CONFINE="require")
+            self.assertEqual(self.login().nlst(), ["blob.bin"])
+        else:
+            self.assertIn("Landlock is required", self.refusal(MYFTP_CONFINE="require"))
+
+    def test_other_values_are_refused(self):
+        for value in ("", "off", "Require", "required", "auto "):
+            with self.subTest(value):
+                self.assertIn("must be auto or require", self.refusal(MYFTP_CONFINE=value))
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "needs Linux and cc")
+    def test_without_landlock(self):
+        blocker = self.blocker(444)
+        self.assertIn("Landlock is required", self.refusal(*blocker, MYFTP_CONFINE="require"))
+        self.restart(*blocker, MYFTP_CONFINE="auto")
+        self.assertEqual(self.log().count(self.MISSING), 1)
+        ftp = self.login()
+        ftp.storbinary("STOR up.txt", io.BytesIO(b"x"))
+        self.assertEqual(sorted(ftp.nlst()), ["blob.bin", "up.txt"])
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "needs Linux and cc")
+    def test_session_that_cannot_be_confined_gets_421(self):
+        if self.ACTIVE not in self.log():
+            self.skipTest("needs Landlock")
+        for mode in ("auto", "require"):
+            self.restart(*self.blocker(446), MYFTP_CONFINE=mode)
+            with socket.create_connection((HOST, self.port), 5) as sock:
+                self.assertEqual(sock.makefile("rb").read(),
+                                 b"421 Cannot start a session, try again later.\r\n")
+            self.assertIn("Cannot confine a session", self.log())
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "needs Linux and cc")
+    def test_forbidden_operations(self):
+        probe = os.path.join(self.tmp, "probe")
+        build_c(probe, "-Wl,--wrap=syscall", "tests/confine_probe.c", "src/server/confine.c",
+                "src/server/reply.c", "src/common/io.c")
+        boxes = [os.path.join(self.tmp, "sessions", f"session-{n}") for n in "ab"]
+        # 0 uses the real version; the others make the kernel look older.
+        for abi, wrapper in ((0, ()), (2, ()), (3, ()), (5, ()), (1, ()), (0, self.blocker(444))):
+            with self.subTest(abi=abi, blocked=bool(wrapper)):
+                for box in boxes:
+                    shutil.rmtree(box, ignore_errors=True)
+                    os.mkdir(box)
+                    with open(os.path.join(box, "secret"), "w") as f:
+                        f.write("x")
+                done = subprocess.run([*wrapper, probe, *boxes, str(abi)], cwd=self.conf,
+                                      env=dict(os.environ, MYFTP_ROOT=self.data),
+                                      capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                landlock = self.ACTIVE in self.log() and abi != 1 and not wrapper
+                self.assertIn("with Landlock" if landlock else "without Landlock", done.stdout)
+                with open(os.path.join(boxes[1], "secret")) as f:
+                    self.assertEqual(f.read(), "x")
+
+    @unittest.skipUnless(sys.platform == "linux", "needs /proc")
+    def test_out_of_memory_prefers_a_session(self):
+        def score(pid):
+            with open(f"/proc/{pid}/oom_score_adj") as f:
+                return int(f.read())
+
+        self.login()
+        own = score(os.getpid())
+        self.assertEqual(score(self.proc.pid), own)
+        self.assertEqual({score(pid) for pid in child_pids(self.proc.pid)}, {min(own + 500, 1000)})
+
+    def test_start_directory_as_root(self):
+        # Without MYFTP_ROOT or sandboxes, clients share the directory that holds passwd.
+        self.restart("env", "-u", "MYFTP_ROOT", "-u", "MYFTP_SANDBOX")
+        ftp = self.login()
+        self.assertEqual(sorted(ftp.nlst()), ["access.txt", "motd", "passwd"])
+        ftp.mkd("d")
+        ftp.storbinary("STOR f", io.BytesIO(b"f"))
+        ftp.rename("f", "d/g")
+        self.assertEqual(self.fetch(ftp, "d/g"), b"f")
+        os.symlink("d/g", os.path.join(self.conf, "link"))
+        if self.ACTIVE in self.log():
+            with self.assertRaises(ftplib.error_perm):  # Landlock counts it as making a link
+                ftp.rename("link", "renamed")
+            ftp.delete("link")
+        else:
+            ftp.rename("link", "renamed")
+
+    def test_sandbox_without_a_template(self):
+        self.restart("env", "-u", "MYFTP_ROOT")
+        ftp = self.login()
+        self.assertEqual(ftp.nlst(), [])
+        ftp.storbinary("STOR f", io.BytesIO(b"f"))
+        self.assertEqual(self.fetch(ftp, "f"), b"f")
+
+
 class MetadataTests(FtpTestCase):
     def test_size(self):
         ftp = self.login()
@@ -1345,16 +1485,26 @@ class CommandLineTests(FtpTestCase):
         self.assertTrue(raw.send("EPSV  ").startswith("229"))
         self.assertTrue(raw.send("PWD ").startswith("257"))
 
-    @unittest.skipUnless(sys.platform == "linux", "needs /proc for a file that fails to read")
+    def test_log_is_opened_once(self):
+        # Sessions write to the parent's descriptor, so the file may even move.
+        moved = os.path.join(self.tmp, "moved")
+        os.rename(os.path.join(self.tmp, "log"), moved)
+        self.raw().send("NOOP")
+        with open(moved) as f:
+            self.assertIn(" demo NOOP\n", f.read())  # logged before the reply is sent
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "log")))
+
+    @unittest.skipUnless(os.path.exists("/sys/class/net/lo/speed"),
+                         "needs a regular file that fails to read")
     def test_file_read_error_is_not_reported_as_complete(self):
         self.proc.terminate()
         self.proc.wait()
-        self.extra_env = dict(self.extra_env, MYFTP_ROOT="/proc/self")
+        self.extra_env = dict(self.extra_env, MYFTP_ROOT="/sys/class/net/lo")
         self.assertTrue(self.start_server())
         for mode in ("I", "A"):
             ftp = self.login()
             ftp.sendcmd(f"TYPE {mode}")
-            conn = ftp.transfercmd("RETR mem")  # nothing is mapped at address 0
+            conn = ftp.transfercmd("RETR speed")  # the loopback interface has none
             self.assertEqual(conn.recv(10), b"")
             conn.close()
             with self.assertRaises(ftplib.error_perm) as ctx:

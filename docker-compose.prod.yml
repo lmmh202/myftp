@@ -14,6 +14,10 @@ services:
     environment:
       MYFTP_PASV_ADDR: ${MYFTP_PASV_ADDR:?public IPv4 announced in PASV replies}
       MYFTP_WEB_URL: https://ftp.hyeong.space
+      # Refuse to start unless the kernel can confine each session with Landlock. Check the
+      # host first, or the container restarts in a loop: "uname -r" must be 5.19 or later and
+      # "cat /sys/kernel/security/lsm" must include landlock.
+      MYFTP_CONFINE: require
     ports:
       - "2121:2121"
       - "30000-30009:30000-30009"

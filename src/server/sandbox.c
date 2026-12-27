@@ -282,6 +282,7 @@ void sweepSandboxes(void) {
     time_t now = time(NULL);
     struct endedBox *boxes = NULL;
     struct endedBox *grown;
+    volatile char *wipe;
     size_t count = 0;
     size_t cap = 0;
     size_t len;
@@ -330,6 +331,11 @@ void sweepSandboxes(void) {
             strcat(path, ENDED_SUFFIX);
             unlink(path);
         }
+    }
+    // Sessions inherit this heap, and the names are the keys to the web view.
+    // volatile keeps the compiler from dropping a wipe that nothing reads back.
+    for (wipe = (volatile char *)boxes, i = 0; i < count * sizeof(*boxes); i++) {
+        wipe[i] = 0;
     }
     free(boxes);
 }
