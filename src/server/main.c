@@ -14,9 +14,10 @@ static struct {
     char sandbox[PATH_LEN];          // chosen before fork; "" without sandboxes
 } sChildren[MAX_CLIENTS_CAP];
 
-// One byte per slot, shared with the sessions. A session sets its byte once its
-// sandbox is complete, which tells the parent to keep it for the web view.
-static volatile char *sKeep;
+// One byte per slot, shared with its session, which sets it once its sandbox is
+// complete to tell the parent to keep it for the web view. Each is a mapping of
+// its own: a session unmaps the others, and cannot grow its own to reach them.
+static volatile char *sKeep[MAX_CLIENTS_CAP];
 
 // What the main loop waits for; poll ignores an entry whose fd is -1.
 enum { POLL_WAKE, POLL_LISTEN, POLL_COUNT };
@@ -80,9 +81,24 @@ static int initSignals(void) {
     return 0;
 }
 
+/** Map the byte each slot shares with its session. */
+static int initKeep(void) {
+    void *p;
+    int i;
+
+    for (i = 0; i < MAX_CLIENTS_CAP; i++) {
+        p = mmap(NULL, 1, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) {
+            return -1;
+        }
+        sKeep[i] = p;
+    }
+    return 0;
+}
+
 /** Free the slot of a finished session and settle its sandbox. */
 static void endSession(int slot) {
-    endSandbox(sChildren[slot].sandbox, sKeep[slot]);
+    endSandbox(sChildren[slot].sandbox, *sKeep[slot]);
     memset(&sChildren[slot], 0, sizeof(sChildren[slot]));
 }
 
@@ -208,9 +224,14 @@ static void runSession(int slot, int connfd, const struct sockaddr_in *cliaddr,
     for (i = 0; i < sizeof(sChildren); i++) {
         p[i] = 0;
     }
+    for (i = 0; i < MAX_CLIENTS_CAP; i++) {
+        if (i != (size_t)slot) {
+            munmap((void *)sKeep[i], 1);
+        }
+    }
 
     // A core file would land in the sandbox, with the password in it.
-    if (setrlimit(RLIMIT_CORE, &noCore) < 0 || createSandbox(sandbox, &sKeep[slot]) < 0) {
+    if (setrlimit(RLIMIT_CORE, &noCore) < 0 || createSandbox(sandbox, sKeep[slot]) < 0) {
         writeStrFd(connfd, "421 Cannot start a session, try again later.\r\n");
         _exit(1);                    // the parent logs the status
     }
@@ -241,7 +262,7 @@ static void acceptClient(int listenfd) {
     }
 
     // Settled before fork, so the parent can clean up even if the child dies at once.
-    sKeep[slot] = 0;
+    *sKeep[slot] = 0;
     if (newSandboxPath(sChildren[slot].sandbox, sizeof(sChildren[slot].sandbox)) == 0) {
         // A signal sent to the child waits until it has dropped the parent's handlers.
         sigfillset(&all);
@@ -301,8 +322,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    sKeep = mmap(NULL, MAX_CLIENTS_CAP, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (sKeep == MAP_FAILED || initSignals() < 0) {
+    if (initKeep() < 0 || initSignals() < 0) {
         writeStrFd(STDERR_FILENO, "Startup error: cannot set up session tracking\n");
         return 1;
     }
