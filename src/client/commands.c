@@ -3,158 +3,158 @@
 #include "control.h"
 
 /** Run the ls command by sending NLST with optional flags and path. */
-int handleLs(int argc, char **argv) {
+int handle_ls(int argc, char **argv) {
     char line[FTP_LINE_CAP];
-    int argIdx;
+    int arg_idx;
     const char *verb;                // "NLST" with its flags, if any
-    char *pathArg;                   // optional path or NULL
-    int hasA;
-    int hasL;
+    char *path_arg;                  // optional path or NULL
+    int has_a;
+    int has_l;
 
     verb = "NLST";
-    pathArg = NULL;
-    argIdx = 1;
-    hasA = 0;
-    hasL = 0;
+    path_arg = NULL;
+    arg_idx = 1;
+    has_a = 0;
+    has_l = 0;
 
-    while (argIdx < argc && argv[argIdx][0] == '-') {
-        if (strcmp(argv[argIdx], "-a") == 0) {
-            hasA = 1;
-        } else if (strcmp(argv[argIdx], "-l") == 0) {
-            hasL = 1;
-        } else if (strcmp(argv[argIdx], "-al") == 0 || strcmp(argv[argIdx], "-la") == 0) {
-            hasA = 1;
-            hasL = 1;
+    while (arg_idx < argc && argv[arg_idx][0] == '-') {
+        if (strcmp(argv[arg_idx], "-a") == 0) {
+            has_a = 1;
+        } else if (strcmp(argv[arg_idx], "-l") == 0) {
+            has_l = 1;
+        } else if (strcmp(argv[arg_idx], "-al") == 0 || strcmp(argv[arg_idx], "-la") == 0) {
+            has_a = 1;
+            has_l = 1;
         } else {
-            writeError("Error: invalid option\n");
+            write_error("Error: invalid option\n");
             return 1;
         }
-        argIdx++;
+        arg_idx++;
     }
 
-    if (hasA && hasL) {
+    if (has_a && has_l) {
         verb = "NLST -al";
-    } else if (hasA) {
+    } else if (has_a) {
         verb = "NLST -a";
-    } else if (hasL) {
+    } else if (has_l) {
         verb = "NLST -l";
     }
 
-    if (argIdx < argc) {
-        pathArg = argv[argIdx];
-        argIdx++;
+    if (arg_idx < argc) {
+        path_arg = argv[arg_idx];
+        arg_idx++;
     }
 
-    if (argIdx < argc) {
-        writeError("Error: too many arguments\n");
+    if (arg_idx < argc) {
+        write_error("Error: too many arguments\n");
         return 1;
     }
 
-    if (formatFtpLine(line, sizeof(line), verb, pathArg) < 0) {
+    if (format_ftp_line(line, sizeof(line), verb, path_arg) < 0) {
         return 1;
     }
-    return runDataFtpCmd(line, -1, -1, NULL, 0);
+    return run_data_ftp_cmd(line, -1, -1, NULL, 0);
 }
 
 /** Run the dir command by sending LIST. */
-int handleDir(int argc, char **argv) {
+int handle_dir(int argc, char **argv) {
     char line[FTP_LINE_CAP];
-    char *pathArg;
+    char *path_arg;
 
-    pathArg = NULL;
+    path_arg = NULL;
 
     if (argc > 2) {
-        writeError("Error: too many arguments\n");
+        write_error("Error: too many arguments\n");
         return 1;
     }
 
     if (argc == 2) {
         if (argv[1][0] == '-') {
-            writeError("Error: invalid option\n");
+            write_error("Error: invalid option\n");
             return 1;
         }
-        pathArg = argv[1];
+        path_arg = argv[1];
     }
 
-    if (formatFtpLine(line, sizeof(line), "LIST", pathArg) < 0) {
+    if (format_ftp_line(line, sizeof(line), "LIST", path_arg) < 0) {
         return 1;
     }
-    return runDataFtpCmd(line, -1, -1, NULL, 0);
+    return run_data_ftp_cmd(line, -1, -1, NULL, 0);
 }
 
 /** Print the remote working directory using PWD. */
-int handlePwd(int argc, char **argv) {
+int handle_pwd(int argc, char **argv) {
     if (argc > 1) {
         if (argv[1][0] == '-') {
-            writeError("Error: invalid option\n");
+            write_error("Error: invalid option\n");
         } else {
-            writeError("Error: argument is not required\n");
+            write_error("Error: argument is not required\n");
         }
         return 1;
     }
 
-    if (sendFtpLine("PWD\r\n") < 0) {
-        writeError("Error: socket I/O failed\n");
+    if (send_ftp_line("PWD\r\n") < 0) {
+        write_error("Error: socket I/O failed\n");
         return 1;
     }
     return 0;
 }
 
 /** Change the remote working directory using CWD or CDUP. */
-int handleCd(int argc, char **argv) {
+int handle_cd(int argc, char **argv) {
     char line[FTP_LINE_CAP];
-    int isParent;
+    int is_parent;
 
     if (argc < 2) {
-        writeError("Error: argument is required\n");
+        write_error("Error: argument is required\n");
         return 1;
     }
 
     if (argv[1][0] == '-') {
-        writeError("Error: invalid option\n");
+        write_error("Error: invalid option\n");
         return 1;
     }
 
     if (argc > 2) {
-        writeError("Error: too many arguments\n");
+        write_error("Error: too many arguments\n");
         return 1;
     }
 
-    isParent = strcmp(argv[1], "..") == 0;
-    if (formatFtpLine(line, sizeof(line), isParent ? "CDUP" : "CWD",
-                      isParent ? NULL : argv[1]) < 0) {
+    is_parent = strcmp(argv[1], "..") == 0;
+    if (format_ftp_line(line, sizeof(line), is_parent ? "CDUP" : "CWD",
+                        is_parent ? NULL : argv[1]) < 0) {
         return 1;
     }
-    if (sendFtpLine(line) < 0) {
-        writeError("Error: socket I/O failed\n");
+    if (send_ftp_line(line) < 0) {
+        write_error("Error: socket I/O failed\n");
         return 1;
     }
     return 0;
 }
 
 /** Send a remote MKD, DELE or RMD command for each path argument, or none if any is unusable. */
-int handleMultiArgCmd(int argc, char **argv, const char *cmd) {
+int handle_multi_arg_cmd(int argc, char **argv, const char *cmd) {
     char line[FTP_LINE_CAP];
     int i;
 
     if (argc < 2) {
-        writeError("Error: argument is required\n");
+        write_error("Error: argument is required\n");
         return 1;
     }
 
     if (argv[1][0] == '-') {
-        writeError("Error: invalid option\n");
+        write_error("Error: invalid option\n");
         return 1;
     }
 
     for (i = 1; i < argc; i++) {
-        if (formatFtpLine(line, sizeof(line), cmd, argv[i]) < 0) {
+        if (format_ftp_line(line, sizeof(line), cmd, argv[i]) < 0) {
             return 1;
         }
     }
     for (i = 1; i < argc; i++) {
-        if (formatFtpLine(line, sizeof(line), cmd, argv[i]) < 0 || sendFtpLine(line) < 0) {
-            writeError("Error: socket I/O failed\n");
+        if (format_ftp_line(line, sizeof(line), cmd, argv[i]) < 0 || send_ftp_line(line) < 0) {
+            write_error("Error: socket I/O failed\n");
             return 1;
         }
     }
@@ -163,159 +163,159 @@ int handleMultiArgCmd(int argc, char **argv, const char *cmd) {
 }
 
 /** Create remote directories with MKD. */
-int handleMkdir(int argc, char **argv) {
-    return handleMultiArgCmd(argc, argv, "MKD");
+int handle_mkdir(int argc, char **argv) {
+    return handle_multi_arg_cmd(argc, argv, "MKD");
 }
 
 /** Delete remote files with DELE. */
-int handleDelete(int argc, char **argv) {
-    return handleMultiArgCmd(argc, argv, "DELE");
+int handle_delete(int argc, char **argv) {
+    return handle_multi_arg_cmd(argc, argv, "DELE");
 }
 
 /** Remove remote directories with RMD. */
-int handleRmdir(int argc, char **argv) {
-    return handleMultiArgCmd(argc, argv, "RMD");
+int handle_rmdir(int argc, char **argv) {
+    return handle_multi_arg_cmd(argc, argv, "RMD");
 }
 
 /** Rename a remote path with RNFR followed by RNTO. */
-int handleRename(int argc, char **argv) {
-    char fromLine[FTP_LINE_CAP];
-    char toLine[FTP_LINE_CAP];
+int handle_rename(int argc, char **argv) {
+    char from_line[FTP_LINE_CAP];
+    char to_line[FTP_LINE_CAP];
     int code;
 
     if (argc < 3) {
-        writeError("Error: two arguments are required\n");
+        write_error("Error: two arguments are required\n");
         return 1;
     }
 
     if (argc > 3) {
-        writeError("Error: too many arguments\n");
+        write_error("Error: too many arguments\n");
         return 1;
     }
 
-    if (formatFtpLine(fromLine, sizeof(fromLine), "RNFR", argv[1]) < 0 ||
-        formatFtpLine(toLine, sizeof(toLine), "RNTO", argv[2]) < 0) {
+    if (format_ftp_line(from_line, sizeof(from_line), "RNFR", argv[1]) < 0 ||
+        format_ftp_line(to_line, sizeof(to_line), "RNTO", argv[2]) < 0) {
         return 1;
     }
-    code = sendFtpLine(fromLine);
+    code = send_ftp_line(from_line);
     if (code < 0) {
-        writeError("Error: socket I/O failed\n");
+        write_error("Error: socket I/O failed\n");
         return 1;
     }
     if (code != 350) {
         return 1;
     }
 
-    if (sendFtpLine(toLine) < 0) {
-        writeError("Error: socket I/O failed\n");
+    if (send_ftp_line(to_line) < 0) {
+        write_error("Error: socket I/O failed\n");
         return 1;
     }
 
     return 0;
 }
 
-/** Send a TYPE command and update gTransferType on a 201 reply. */
-int handleTypeCmd(const char *ftpLine, char typeCh) {
+/** Send a TYPE command and update g_transfer_type on a 201 reply. */
+int handle_type_cmd(const char *ftp_line, char type_ch) {
     int code;
 
-    code = sendFtpLine(ftpLine);
+    code = send_ftp_line(ftp_line);
     if (code < 0) {
-        writeError("Error: socket I/O failed\n");
+        write_error("Error: socket I/O failed\n");
         return 1;
     }
     if (code != 201) {
         return 1;
     }
-    gTransferType = typeCh;
+    g_transfer_type = type_ch;
     return 0;
 }
 
 /** Switch to binary transfers with TYPE I. */
-int handleBin(int argc, char **argv) {
+int handle_bin(int argc, char **argv) {
     if (argc > 1) {
         if (argv[1][0] == '-') {
-            writeError("Error: invalid option\n");
+            write_error("Error: invalid option\n");
         } else {
-            writeError("Error: argument is not required\n");
+            write_error("Error: argument is not required\n");
         }
         return 1;
     }
-    return handleTypeCmd("TYPE I\r\n", 'I');
+    return handle_type_cmd("TYPE I\r\n", 'I');
 }
 
 /** Switch to ASCII transfers with TYPE A. */
-int handleAscii(int argc, char **argv) {
+int handle_ascii(int argc, char **argv) {
     if (argc > 1) {
         if (argv[1][0] == '-') {
-            writeError("Error: invalid option\n");
+            write_error("Error: invalid option\n");
         } else {
-            writeError("Error: argument is not required\n");
+            write_error("Error: argument is not required\n");
         }
         return 1;
     }
-    return handleTypeCmd("TYPE A\r\n", 'A');
+    return handle_type_cmd("TYPE A\r\n", 'A');
 }
 
 /** Switch the transfer type by name, binary or ascii. */
-int handleType(int argc, char **argv) {
+int handle_type(int argc, char **argv) {
     if (argc < 2) {
-        writeError("Error: argument is required\n");
+        write_error("Error: argument is required\n");
         return 1;
     }
     if (argc > 2) {
-        writeError("Error: too many arguments\n");
+        write_error("Error: too many arguments\n");
         return 1;
     }
 
     if (strcmp(argv[1], "binary") == 0) {
-        return handleTypeCmd("TYPE I\r\n", 'I');
+        return handle_type_cmd("TYPE I\r\n", 'I');
     } else if (strcmp(argv[1], "ascii") == 0) {
-        return handleTypeCmd("TYPE A\r\n", 'A');
+        return handle_type_cmd("TYPE A\r\n", 'A');
     }
 
-    writeError("Error: invalid argument\n");
+    write_error("Error: invalid argument\n");
     return 1;
 }
 
 /** Send a one-file query such as SIZE or MDTM and print the 213 reply. */
-static int handleFileQuery(int argc, char **argv, const char *verb) {
+static int handle_file_query(int argc, char **argv, const char *verb) {
     char line[FTP_LINE_CAP];
 
     if (argc != 2) {
-        writeError("Error: exactly one file name is required\n");
+        write_error("Error: exactly one file name is required\n");
         return 1;
     }
-    if (formatFtpLine(line, sizeof(line), verb, argv[1]) < 0) {
+    if (format_ftp_line(line, sizeof(line), verb, argv[1]) < 0) {
         return 1;
     }
-    return (sendFtpLine(line) == 213) ? 0 : 1;
+    return (send_ftp_line(line) == 213) ? 0 : 1;
 }
 
 /** passive [on|off]: choose the data channel mode; no argument toggles. */
-int handlePassive(int argc, char **argv) {
+int handle_passive(int argc, char **argv) {
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "on") != 0 &&
                      strcmp(argv[1], "off") != 0)) {
-        writeError("Error: usage: passive [on|off]\n");
+        write_error("Error: usage: passive [on|off]\n");
         return 1;
     }
-    gPassive = (argc == 2) ? (strcmp(argv[1], "on") == 0) : !gPassive;
-    writeStr(gPassive ? "Passive mode: on\n" : "Passive mode: off\n");
+    g_passive = (argc == 2) ? (strcmp(argv[1], "on") == 0) : !g_passive;
+    write_str(g_passive ? "Passive mode: on\n" : "Passive mode: off\n");
     return 0;
 }
 
 /** Send QUIT and leave reading the final reply to the caller. */
-int handleQuit(int argc, char **argv) {
+int handle_quit(int argc, char **argv) {
     if (argc > 1) {
         if (argv[1][0] == '-') {
-            writeError("Error: invalid option\n");
+            write_error("Error: invalid option\n");
         } else {
-            writeError("Error: argument is not required\n");
+            write_error("Error: argument is not required\n");
         }
         return 1;
     }
 
-    if (sendFtpLine("QUIT\r\n") < 0) {
-        writeError("Error: socket I/O failed\n");
+    if (send_ftp_line("QUIT\r\n") < 0) {
+        write_error("Error: socket I/O failed\n");
         return 1;
     }
     return 0;
@@ -327,7 +327,7 @@ int handleQuit(int argc, char **argv) {
  * tab, a double quote or a backslash and is otherwise literal. Returns the
  * word count, TOKEN_UNCLOSED or TOKEN_TOO_MANY.
  */
-int tokenizeLine(char *line, char *argvOut[], int maxargv) {
+int tokenize_line(char *line, char *argv_out[], int maxargv) {
     char *in = line;
     char *out = line;                // never ahead of in
     int argc = 0;
@@ -343,7 +343,7 @@ int tokenizeLine(char *line, char *argvOut[], int maxargv) {
         if (argc == maxargv - 1) {
             return TOKEN_TOO_MANY;
         }
-        argvOut[argc++] = out;
+        argv_out[argc++] = out;
         quoted = 0;
         for (; *in != '\0' && (quoted || (*in != ' ' && *in != '\t')); in++) {
             if (*in == '"') {
@@ -364,12 +364,12 @@ int tokenizeLine(char *line, char *argvOut[], int maxargv) {
         }
         *out++ = '\0';
     }
-    argvOut[argc] = NULL;
+    argv_out[argc] = NULL;
     return argc;
 }
 
 /** Call the handler for a user command. */
-int dispatchUserCmd(int uargc, char **uargv) {
+int dispatch_user_cmd(int uargc, char **uargv) {
     char *cmd;
 
     if (uargc < 1) {
@@ -378,58 +378,58 @@ int dispatchUserCmd(int uargc, char **uargv) {
     cmd = uargv[0];
 
     if (strcmp(cmd, "ls") == 0) {
-        return handleLs(uargc, uargv);
+        return handle_ls(uargc, uargv);
     } else if (strcmp(cmd, "dir") == 0) {
-        return handleDir(uargc, uargv);
+        return handle_dir(uargc, uargv);
     } else if (strcmp(cmd, "pwd") == 0) {
-        return handlePwd(uargc, uargv);
+        return handle_pwd(uargc, uargv);
     } else if (strcmp(cmd, "cd") == 0) {
-        return handleCd(uargc, uargv);
+        return handle_cd(uargc, uargv);
     } else if (strcmp(cmd, "mkdir") == 0) {
-        return handleMkdir(uargc, uargv);
+        return handle_mkdir(uargc, uargv);
     } else if (strcmp(cmd, "delete") == 0) {
-        return handleDelete(uargc, uargv);
+        return handle_delete(uargc, uargv);
     } else if (strcmp(cmd, "rmdir") == 0) {
-        return handleRmdir(uargc, uargv);
+        return handle_rmdir(uargc, uargv);
     } else if (strcmp(cmd, "rename") == 0) {
-        return handleRename(uargc, uargv);
+        return handle_rename(uargc, uargv);
     } else if (strcmp(cmd, "bin") == 0) {
-        return handleBin(uargc, uargv);
+        return handle_bin(uargc, uargv);
     } else if (strcmp(cmd, "ascii") == 0) {
-        return handleAscii(uargc, uargv);
+        return handle_ascii(uargc, uargv);
     } else if (strcmp(cmd, "type") == 0) {
-        return handleType(uargc, uargv);
+        return handle_type(uargc, uargv);
     } else if (strcmp(cmd, "get") == 0) {
-        return handleGet(uargc, uargv);
+        return handle_get(uargc, uargv);
     } else if (strcmp(cmd, "put") == 0) {
-        return handlePut(uargc, uargv);
+        return handle_put(uargc, uargv);
     } else if (strcmp(cmd, "reget") == 0) {
-        return handleReget(uargc, uargv);
+        return handle_reget(uargc, uargv);
     } else if (strcmp(cmd, "reput") == 0) {
-        return handleReput(uargc, uargv);
+        return handle_reput(uargc, uargv);
     } else if (strcmp(cmd, "size") == 0) {
-        return handleFileQuery(uargc, uargv, "SIZE");
+        return handle_file_query(uargc, uargv, "SIZE");
     } else if (strcmp(cmd, "modtime") == 0) {
-        return handleFileQuery(uargc, uargv, "MDTM");
+        return handle_file_query(uargc, uargv, "MDTM");
     } else if (strcmp(cmd, "passive") == 0) {
-        return handlePassive(uargc, uargv);
+        return handle_passive(uargc, uargv);
     } else if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0) {
-        writeStr("ls [-a|-l|-al] [path]   list names        dir [path]          long listing\n"
-                 "cd <dir>, pwd           change, show dir  mkdir/rmdir <dir>   make, remove dirs\n"
-                 "get <file>              download          put <file>          upload\n"
-                 "reget, reput <file>     resume transfer   delete <file>       remove files\n"
-                 "rename <from> <to>      rename            size, modtime <f>   file info\n"
-                 "bin, ascii, type        transfer mode     passive [on|off]    data channel\n"
-                 "quit                    disconnect\n"
-                 "Names with spaces: \"my file.txt\" or my\\ file.txt; inside quotes write \\\" and \\\\.\n");
+        write_str("ls [-a|-l|-al] [path]   list names        dir [path]          long listing\n"
+                  "cd <dir>, pwd           change, show dir  mkdir/rmdir <dir>   make, remove dirs\n"
+                  "get <file>              download          put <file>          upload\n"
+                  "reget, reput <file>     resume transfer   delete <file>       remove files\n"
+                  "rename <from> <to>      rename            size, modtime <f>   file info\n"
+                  "bin, ascii, type        transfer mode     passive [on|off]    data channel\n"
+                  "quit                    disconnect\n"
+                  "Names with spaces: \"my file.txt\" or my\\ file.txt; inside quotes write \\\" and \\\\.\n");
         return 0;
     } else if (strcmp(cmd, "quit") == 0) {
-        if (handleQuit(uargc, uargv) != 0) {
+        if (handle_quit(uargc, uargv) != 0) {
             return 1;
         }
         return 2;
     } else {
-        writeError("Error: unknown command\n");
+        write_error("Error: unknown command\n");
         return 1;
     }
 }

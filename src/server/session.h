@@ -65,158 +65,158 @@
 // State of the one client session handled by this forked process.
 struct session {
     int connfd;                      // client control socket; -1 if none
-    int dataConnfd;                  // active data socket after PORT
-    int pasvListenfd;                // passive listener awaiting the client
-    int epsvOnly;                    // 1 after EPSV ALL (RFC 2428)
-    off_t restOffset;                // pending REST offset for next transfer
-    char transferType;               // 'I' binary, 'A' ascii
-    int pbszDone;                    // 1 after PBSZ, which PROT needs first
-    int dataTls;                     // 1 after PROT P: data connections use TLS
-    size_t unreadBytes;              // received after the command line being run
-    int loggedIn;
-    long long loginDeadline;         // monotonicMs() at which a login is too late
-    int authFailCount;
-    char clientUser[USER_NAME_LEN];
+    int data_connfd;                 // active data socket after PORT
+    int pasv_listenfd;               // passive listener awaiting the client
+    int epsv_only;                   // 1 after EPSV ALL (RFC 2428)
+    off_t rest_offset;               // pending REST offset for next transfer
+    char transfer_type;              // 'I' binary, 'A' ascii
+    int pbsz_done;                   // 1 after PBSZ, which PROT needs first
+    int data_tls;                    // 1 after PROT P: data connections use TLS
+    size_t unread_bytes;             // received after the command line being run
+    int logged_in;
+    long long login_deadline;        // monotonic_ms() at which a login is too late
+    int auth_fail_count;
+    char client_user[USER_NAME_LEN];
     struct sockaddr_storage peer;    // client address of the control connection
-    char clientIp[INET6_ADDRSTRLEN + 2]; // its text for the log only, IPv6 in brackets
-    unsigned short clientPort;       // client TCP port for logging
-    time_t sessionStart;             // session start time for LOG_OUT duration
-    char rnfrBuf[PATH_LEN];          // path saved between RNFR and RNTO
-    int waitingRnto;                 // 1 if RNFR received, RNTO expected next
+    char client_ip[INET6_ADDRSTRLEN + 2]; // its text for the log only, IPv6 in brackets
+    unsigned short client_port;      // client TCP port for logging
+    time_t session_start;            // session start time for LOG_OUT duration
+    char rnfr_buf[PATH_LEN];         // path saved between RNFR and RNTO
+    int waiting_rnto;                // 1 if RNFR received, RNTO expected next
     char root[PATH_LEN];             // resolved root the client cannot leave; "" for "/"
-    int rootFd;                      // descriptor of root; valid after login
+    int root_fd;                     // descriptor of root; valid after login
     char sandbox[PATH_LEN];          // this session's sandbox directory; "" if none
 };
 
-extern struct session gSession;
+extern struct session g_session;
 
 // Password hash field of a passwd entry.
-struct pwHash {
+struct pw_hash {
     uint32_t iterations;
     unsigned char salt[PW_SALT_LEN];
     unsigned char hash[SHA256_LEN];
 };
 
 // main.c
-int envPositive(const char *name, int def);
+int env_positive(const char *name, int def);
 
 // confine.c
-int initConfinement(void);
-pid_t forkSession(void);
-int confineSession(void);
+int init_confinement(void);
+pid_t fork_session(void);
+int confine_session(void);
 
 // session.c
-long long loginTimeLeft(void);
-void splitCmd(char *line, char **cmd, char **arg);
-char *trimArg(char *arg);
-int dispatchFtpCmd(int connfd, char *cmd, char *arg);
-void processClientSession(int connfd, const struct sockaddr_storage *peer);
+long long login_time_left(void);
+void split_cmd(char *line, char **cmd, char **arg);
+char *trim_arg(char *arg);
+int dispatch_ftp_cmd(int connfd, char *cmd, char *arg);
+void process_client_session(int connfd, const struct sockaddr_storage *peer);
 
 // auth.c
-int ipOctetMatch(const char *patternOct, const char *clientOct);
-int ipPatternMatch(const char *pattern, const char *clientIp);
-int checkClientAccess(const struct sockaddr_storage *client);
-int checkPasswdFile(void);
-int userMatch(const char *user, const char *passwd);
-int readMotdWelcome(char *out, size_t outSz);
-int handleAuthCmd(int connfd, char *cmd, char *arg1);
+int ip_octet_match(const char *pattern_oct, const char *client_oct);
+int ip_pattern_match(const char *pattern, const char *client_ip);
+int check_client_access(const struct sockaddr_storage *client);
+int check_passwd_file(void);
+int user_match(const char *user, const char *passwd);
+int read_motd_welcome(char *out, size_t out_sz);
+int handle_auth_cmd(int connfd, char *cmd, char *arg1);
 
 // secure.c
-int initTls(void);
-void reloadTls(void);
-int tlsReady(void);
-int tlsMissing(int connfd);
-int dataTlsMissing(void);
-int execAuth(int connfd, const char *arg);
-int execPbsz(int connfd, const char *arg);
-int execProt(int connfd, const char *arg);
-int secureDataConn(void);
+int init_tls(void);
+void reload_tls(void);
+int tls_ready(void);
+int tls_missing(int connfd);
+int data_tls_missing(void);
+int exec_auth(int connfd, const char *arg);
+int exec_pbsz(int connfd, const char *arg);
+int exec_prot(int connfd, const char *arg);
+int secure_data_conn(void);
 
 // pwhash.c
-int randomBytes(unsigned char *out, size_t len);
-void toHex(const unsigned char *raw, size_t len, char *out);
-int parsePwHash(const char *field, struct pwHash *out);
-int pwHashMatch(const struct pwHash *pw, uint32_t cost, const char *password);
-int hashPasswordMain(void);
+int random_bytes(unsigned char *out, size_t len);
+void to_hex(const unsigned char *raw, size_t len, char *out);
+int parse_pw_hash(const char *field, struct pw_hash *out);
+int pw_hash_match(const struct pw_hash *pw, uint32_t cost, const char *password);
+int hash_password_main(void);
 
 // reply.c
-void writeStrFd(int fd, const char *s);
-int sendReply(int connfd, int code, const char *msg);
-int sendReplyLogged(int connfd, int code, const char *msg, size_t xferBytes);
-void intToStr(long long val, char *buf);
-int send550NotFound(int connfd, const char *arg);
-int send550NoSuchPath(int connfd, const char *arg);
+void write_str_fd(int fd, const char *s);
+int send_reply(int connfd, int code, const char *msg);
+int send_reply_logged(int connfd, int code, const char *msg, size_t xfer_bytes);
+void int_to_str(long long val, char *buf);
+int send_550_not_found(int connfd, const char *arg);
+int send_550_no_such_path(int connfd, const char *arg);
 
 // log.c
-void openLog(void);
-void logEvent(const char *comment);
-void logClient(const char *user, const char *comment);
-void logSessionOut(void);
-void logCmdLine(const char *cmd, const char *arg);
-void maskControl(char *s);
+void open_log(void);
+void log_event(const char *comment);
+void log_client(const char *user, const char *comment);
+void log_session_out(void);
+void log_cmd_line(const char *cmd, const char *arg);
+void mask_control(char *s);
 
 // datachan.c
-void closeDataConn(void);
-int finishDataConn(void);
-int dataChannelReady(void);
-int attachDataConn(void);
-void setDataTimeout(int fd);
-int execPasv(int connfd, int extended, const char *arg);
-char *convertStrToAddr(char *str, unsigned int *port);
-int execPort(int connfd, int extended, const char *arg);
+void close_data_conn(void);
+int finish_data_conn(void);
+int data_channel_ready(void);
+int attach_data_conn(void);
+void set_data_timeout(int fd);
+int exec_pasv(int connfd, int extended, const char *arg);
+char *convert_str_to_addr(char *str, unsigned int *port);
+int exec_port(int connfd, int extended, const char *arg);
 
 // transfer.c
-int execRest(int connfd, const char *arg);
-int execRetr(int connfd, char *fileName);
-int execStor(int connfd, char *fileName, int append);
+int exec_rest(int connfd, const char *arg);
+int exec_retr(int connfd, char *file_name);
+int exec_stor(int connfd, char *file_name, int append);
 
 // listing.c
-int cmpStr(const void *a, const void *b);
-void getPermStr(const struct stat *st, char *permBuf);
-void fillOwnerGroupNames(const struct stat *st, char *userBuf, size_t userBufSz, char *grpBuf, size_t grpBufSz);
-void formatLongListLine(const struct stat *st, const char *name, char *buf, size_t bufSz);
-int execDirListXfer(int connfd, char *arg, int isList);
+int cmp_str(const void *a, const void *b);
+void get_perm_str(const struct stat *st, char *perm_buf);
+void fill_owner_group_names(const struct stat *st, char *user_buf, size_t user_buf_sz, char *grp_buf, size_t grp_buf_sz);
+void format_long_list_line(const struct stat *st, const char *name, char *buf, size_t buf_sz);
+int exec_dir_list_xfer(int connfd, char *arg, int is_list);
 
 // fsops.c
-int execPwd(int connfd);
-int execCwd(int connfd, char *path);
-int execCdup(int connfd);
-int execMkd(int connfd, char *dirName);
-int execDele(int connfd, char *fileName);
-int execRmd(int connfd, char *dirName);
-int execRnfr(int connfd, char *name);
-int execRnto(int connfd, char *newName);
+int exec_pwd(int connfd);
+int exec_cwd(int connfd, char *path);
+int exec_cdup(int connfd);
+int exec_mkd(int connfd, char *dir_name);
+int exec_dele(int connfd, char *file_name);
+int exec_rmd(int connfd, char *dir_name);
+int exec_rnfr(int connfd, char *name);
+int exec_rnto(int connfd, char *new_name);
 
 // path.c
-int initSessionRoot(void);
-int virtualCwd(char *out, size_t outSz);
-int resolvePath(const char *arg, int mode, char *out, size_t outSz);
-int openParent(const char *path, const char **name);
-int openResolved(const char *path, int flags, mode_t mode);
-int openDirResolved(const char *path);
-int statResolved(const char *path, struct stat *st);
-int statEntry(int dirFd, const char *dirPath, const char *name, struct stat *st);
-int chdirResolved(const char *path);
-int mkdirResolved(const char *path, mode_t mode);
-int unlinkResolved(const char *path, int flags);
-int renameResolved(const char *from, const char *to);
+int init_session_root(void);
+int virtual_cwd(char *out, size_t out_sz);
+int resolve_path(const char *arg, int mode, char *out, size_t out_sz);
+int open_parent(const char *path, const char **name);
+int open_resolved(const char *path, int flags, mode_t mode);
+int open_dir_resolved(const char *path);
+int stat_resolved(const char *path, struct stat *st);
+int stat_entry(int dir_fd, const char *dir_path, const char *name, struct stat *st);
+int chdir_resolved(const char *path);
+int mkdir_resolved(const char *path, mode_t mode);
+int unlink_resolved(const char *path, int flags);
+int rename_resolved(const char *from, const char *to);
 
 // sandbox.c
-int initSandboxes(void);
-int clearSandboxes(void);
-int newSandboxPath(char *out, size_t outSz);
-int createSandbox(const char *path, volatile char *keep);
-int enterSandbox(void);
-void endSandbox(const char *path, int keep);
-void sweepSandboxes(void);
-off_t sandboxBytesLeft(int *entries);
-int sandboxCanCreate(void);
-const char *sandboxToken(void);
+int init_sandboxes(void);
+int clear_sandboxes(void);
+int new_sandbox_path(char *out, size_t out_sz);
+int create_sandbox(const char *path, volatile char *keep);
+int enter_sandbox(void);
+void end_sandbox(const char *path, int keep);
+void sweep_sandboxes(void);
+off_t sandbox_bytes_left(int *entries);
+int sandbox_can_create(void);
+const char *sandbox_token(void);
 
 // meta.c
-int execSize(int connfd, const char *name);
-int execMdtm(int connfd, const char *name);
-int execFeat(int connfd);
-int execType(int connfd, char *typeArg);
+int exec_size(int connfd, const char *name);
+int exec_mdtm(int connfd, const char *name);
+int exec_feat(int connfd);
+int exec_type(int connfd, char *type_arg);
 
 #endif // MYFTP_SESSION_H

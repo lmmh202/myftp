@@ -4,21 +4,21 @@
 
 #include "session.h"
 
-struct session gSession;
+struct session g_session;
 
-static int sFailed;
+static int s_failed;
 
 /** Report a check that did not hold. */
 static void check(int ok, const char *what) {
     if (!ok) {
         printf("failed: %s\n", what);
-        sFailed = 1;
+        s_failed = 1;
     }
 }
 
 /** Resolve a path that must be inside the root. */
 static void resolve(const char *arg, int mode, char *out) {
-    check(resolvePath(arg, mode, out, PATH_LEN) == 0, arg);
+    check(resolve_path(arg, mode, out, PATH_LEN) == 0, arg);
 }
 
 int main(void) {
@@ -34,7 +34,7 @@ int main(void) {
     const char *name;
     int fd;
 
-    check(initSessionRoot() == 0, "initSessionRoot");
+    check(init_session_root() == 0, "init_session_root");
     resolve("sub", PATH_FOLLOW, sub);
     resolve("sub/x", PATH_FOLLOW, file);
     resolve("sub/new", PATH_ENTRY, fresh);
@@ -42,46 +42,46 @@ int main(void) {
     resolve("/", PATH_FOLLOW, root);
 
     // What a listing needs, on an unchanged tree.
-    fd = openDirResolved(root);
+    fd = open_dir_resolved(root);
     dp = (fd >= 0) ? fdopendir(fd) : NULL;
     check(dp != NULL && readdir(dp) != NULL, "fdopendir");
-    check(stat(".", &want) == 0 && statResolved(root, &st) == 0 && st.st_ino == want.st_ino,
+    check(stat(".", &want) == 0 && stat_resolved(root, &st) == 0 && st.st_ino == want.st_ino,
           "stat root");
-    check(statEntry(dirfd(dp), root, "..", &st) == 0 && st.st_ino == want.st_ino,
+    check(stat_entry(dirfd(dp), root, "..", &st) == 0 && st.st_ino == want.st_ino,
           ".. of the root is the root");
-    check(statEntry(dirfd(dp), root, "outdir", &st) == 0 && S_ISLNK(st.st_mode),
+    check(stat_entry(dirfd(dp), root, "outdir", &st) == 0 && S_ISLNK(st.st_mode),
           "link to the outside is reported as a link");
     check(symlink("sub/x", "inlink") == 0 && symlink("nowhere", "broken") == 0, "symlink");
-    check(statEntry(dirfd(dp), root, "inlink", &st) == 0 && S_ISREG(st.st_mode),
+    check(stat_entry(dirfd(dp), root, "inlink", &st) == 0 && S_ISREG(st.st_mode),
           "link to the inside is reported as its target");
-    check(statEntry(dirfd(dp), root, "broken", &st) == 0 && S_ISLNK(st.st_mode), "broken link");
-    check(statEntry(dirfd(dp), root, "nowhere", &st) < 0, "missing entry");
-    fd = openDirResolved(sub);
-    check(fd >= 0 && statEntry(fd, sub, "..", &st) == 0 && st.st_ino == want.st_ino,
+    check(stat_entry(dirfd(dp), root, "broken", &st) == 0 && S_ISLNK(st.st_mode), "broken link");
+    check(stat_entry(dirfd(dp), root, "nowhere", &st) < 0, "missing entry");
+    fd = open_dir_resolved(sub);
+    check(fd >= 0 && stat_entry(fd, sub, "..", &st) == 0 && st.st_ino == want.st_ino,
           ".. of a subdirectory");
     close(fd);
     closedir(dp);
-    check(openDirResolved(file) < 0, "a file is not a directory");
-    check(openResolved(sub, O_RDONLY, 0) < 0, "a directory is not a file");
-    check(openParent("/etc/passwd", &name) < 0, "a path outside the root");
-    fd = openResolved(file, O_RDONLY, 0);
+    check(open_dir_resolved(file) < 0, "a file is not a directory");
+    check(open_resolved(sub, O_RDONLY, 0) < 0, "a directory is not a file");
+    check(open_parent("/etc/passwd", &name) < 0, "a path outside the root");
+    fd = open_resolved(file, O_RDONLY, 0);
     check(fd >= 0, "open before the swap");
     close(fd);
 
     check(rename("sub", "moved") == 0 && rename("outdir", "sub") == 0, "swap");
-    check(openParent(file, &name) < 0, "openParent");
-    check(openResolved(file, O_RDONLY, 0) < 0, "openResolved");
-    check(openResolved(file, O_RDWR | O_CREAT, 0644) < 0, "openResolved for writing");
-    check(openResolved(fresh, O_RDWR | O_CREAT, 0644) < 0, "openResolved creating");
-    check(openDirResolved(sub) < 0, "openDirResolved");
-    check(statResolved(file, &st) < 0, "statResolved");
-    check(chdirResolved(sub) < 0, "chdirResolved");
+    check(open_parent(file, &name) < 0, "open_parent");
+    check(open_resolved(file, O_RDONLY, 0) < 0, "open_resolved");
+    check(open_resolved(file, O_RDWR | O_CREAT, 0644) < 0, "open_resolved for writing");
+    check(open_resolved(fresh, O_RDWR | O_CREAT, 0644) < 0, "open_resolved creating");
+    check(open_dir_resolved(sub) < 0, "open_dir_resolved");
+    check(stat_resolved(file, &st) < 0, "stat_resolved");
+    check(chdir_resolved(sub) < 0, "chdir_resolved");
     check(getcwd(cwd, sizeof(cwd)) != NULL && strcmp(cwd, root) == 0, "working directory");
-    check(mkdirResolved(fresh, 0755) < 0, "mkdirResolved");
-    check(unlinkResolved(file, 0) < 0, "unlinkResolved");
-    check(renameResolved(file, other) < 0, "renameResolved from");
+    check(mkdir_resolved(fresh, 0755) < 0, "mkdir_resolved");
+    check(unlink_resolved(file, 0) < 0, "unlink_resolved");
+    check(rename_resolved(file, other) < 0, "rename_resolved from");
     check(rename("moved/x", "x") == 0, "restore");
     resolve("x", PATH_ENTRY, other);
-    check(renameResolved(other, fresh) < 0, "renameResolved to");
-    return sFailed;
+    check(rename_resolved(other, fresh) < 0, "rename_resolved to");
+    return s_failed;
 }

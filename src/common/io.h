@@ -3,6 +3,6 @@
 
 #include <stddef.h>
 
-int writeFull(int fd, const void *buf, size_t len);
+int write_full(int fd, const void *buf, size_t len);
 
 #endif // MYFTP_IO_H
