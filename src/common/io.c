@@ -5,7 +5,7 @@
 #include <unistd.h>
 
 /** Write exactly len bytes to fd. */
-int writeFull(int fd, const void *buf, size_t len) {
+int write_full(int fd, const void *buf, size_t len) {
     const char *p = (const char *)buf;
     size_t left = len;
 

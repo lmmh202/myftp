@@ -13,12 +13,12 @@
 #include <sys/syscall.h>
 #include <sys/uio.h>
 
-struct session gSession;
+struct session g_session;
 
-static char sSecret[] = "sibling memory";
-static int sFailed;
-static int sAbi;                     // Landlock version in use; 0 without
-static int sFakeAbi;
+static char s_secret[] = "sibling memory";
+static int s_failed;
+static int s_abi;                    // Landlock version in use; 0 without
+static int s_fake_abi;
 
 /** Stand in for syscall(), so the kernel can look like an older one. */
 long __real_syscall(long nr, ...);
@@ -33,25 +33,25 @@ long __wrap_syscall(long nr, ...) {
     }
     va_end(ap);
     // The version query is the only call without a ruleset.
-    if (nr == SYS_landlock_create_ruleset && a[0] == 0 && sFakeAbi > 0) {
+    if (nr == SYS_landlock_create_ruleset && a[0] == 0 && s_fake_abi > 0) {
         long real = __real_syscall(nr, a[0], a[1], a[2], a[3]);
-        return real < 0 || real > sFakeAbi ? (real < 0 ? real : sFakeAbi) : real;
+        return real < 0 || real > s_fake_abi ? (real < 0 ? real : s_fake_abi) : real;
     }
     return __real_syscall(nr, a[0], a[1], a[2], a[3]);
 }
 
-/** Learn the outcome of initConfinement from what it logs. */
-void logEvent(const char *comment) {
+/** Learn the outcome of init_confinement from what it logs. */
+void log_event(const char *comment) {
     puts(comment);
-    sscanf(comment, "Sessions are confined with Landlock ABI %d", &sAbi);
+    sscanf(comment, "Sessions are confined with Landlock ABI %d", &s_abi);
 }
 
-void logClient(const char *user, const char *comment) {
+void log_client(const char *user, const char *comment) {
     (void)user;
     (void)comment;
 }
 
-void maskControl(char *s) {
+void mask_control(char *s) {
     (void)s;
 }
 
@@ -59,7 +59,7 @@ void maskControl(char *s) {
 static void allowed(int ok, const char *what) {
     if (!ok) {
         printf("failed: %s: %s\n", what, strerror(errno));
-        sFailed = 1;
+        s_failed = 1;
     }
 }
 
@@ -67,24 +67,24 @@ static void allowed(int ok, const char *what) {
 static void denied(long rc, const char *what) {
     if (rc >= 0 || (errno != EACCES && errno != EPERM && errno != EXDEV)) {
         printf("not refused: %s: %s\n", what, rc >= 0 ? "it worked" : strerror(errno));
-        sFailed = 1;
+        s_failed = 1;
     }
 }
 
 /** Start another session, which stays until the write end of the pipe is closed. */
-static pid_t startSibling(const char *sandbox, int *hold) {
+static pid_t start_sibling(const char *sandbox, int *hold) {
     int ready[2];
     int wait[2];
     char c;
     pid_t pid;
 
-    if (pipe(ready) < 0 || pipe(wait) < 0 || (pid = forkSession()) < 0) {
+    if (pipe(ready) < 0 || pipe(wait) < 0 || (pid = fork_session()) < 0) {
         exit(2);
     }
     if (pid == 0) {
         close(wait[1]);
-        snprintf(gSession.sandbox, sizeof(gSession.sandbox), "%s", sandbox);
-        if (confineSession() < 0 || write(ready[1], "", 1) != 1) {
+        snprintf(g_session.sandbox, sizeof(g_session.sandbox), "%s", sandbox);
+        if (confine_session() < 0 || write(ready[1], "", 1) != 1) {
             _exit(2);
         }
         _exit(read(wait[0], &c, 1) == 0 ? 0 : 2);
@@ -96,10 +96,10 @@ static pid_t startSibling(const char *sandbox, int *hold) {
 }
 
 /** What the process limits refuse, with or without Landlock. */
-static void checkProcess(pid_t sibling, pid_t parent) {
-    char buf[sizeof(sSecret)];
+static void check_process(pid_t sibling, pid_t parent) {
+    char buf[sizeof(s_secret)];
     struct iovec local = { buf, sizeof(buf) };
-    struct iovec remote = { sSecret, sizeof(sSecret) };
+    struct iovec remote = { s_secret, sizeof(s_secret) };
     pid_t pid;
 
     denied(process_vm_readv(sibling, &local, 1, &remote, 1, 0), "read a sibling's memory");
@@ -116,7 +116,7 @@ static void checkProcess(pid_t sibling, pid_t parent) {
 }
 
 /** What Landlock refuses. */
-static void checkLandlock(const char *sibling, pid_t siblingPid, pid_t parent) {
+static void check_landlock(const char *sibling, pid_t sibling_pid, pid_t parent) {
     char *const argv[] = { "true", NULL };
     const char *root = getenv("MYFTP_ROOT");
     char path[PATH_LEN];
@@ -139,7 +139,7 @@ static void checkLandlock(const char *sibling, pid_t siblingPid, pid_t parent) {
     denied(open(path, O_WRONLY), "write to the template");
     denied(unlink(path), "delete from the template");
     denied(link(path, "linked"), "link a template file here");
-    if (sAbi >= 3) {
+    if (s_abi >= 3) {
         denied(truncate(path, 0), "truncate the template");
     }
     snprintf(inside, sizeof(inside), "%s/new", root);
@@ -152,19 +152,19 @@ static void checkLandlock(const char *sibling, pid_t siblingPid, pid_t parent) {
     denied(symlink("/etc", "link"), "create a link");
     denied(mkfifo("fifo", 0600), "create a FIFO");
     denied(execve("/bin/true", argv, NULL), "run a program");
-    if (sAbi >= 6) {
-        denied(kill(siblingPid, 0), "signal a sibling");
+    if (s_abi >= 6) {
+        denied(kill(sibling_pid, 0), "signal a sibling");
         denied(kill(parent, 0), "signal the parent");
     }
 }
 
 /** What a session needs. The working directory is its sandbox. */
-static void checkAllowed(const char *start) {
+static void check_allowed(const char *start) {
     static const char *const readable[] = {
         "/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/localtime",
         "/usr/share/zoneinfo/Asia/Seoul",
     };
-    static const char *const startFiles[] = { "passwd", "access.txt", "motd" };
+    static const char *const start_files[] = { "passwd", "access.txt", "motd" };
     struct sockaddr_in addr = { .sin_family = AF_INET };
     socklen_t len = sizeof(addr);
     char path[PATH_LEN];
@@ -186,8 +186,8 @@ static void checkAllowed(const char *start) {
     snprintf(path, sizeof(path), "%s/blob.bin", getenv("MYFTP_ROOT"));
     allowed((fd = open(path, O_RDONLY)) >= 0, "read the template");
     close(fd);
-    for (i = 0; i < sizeof(startFiles) / sizeof(startFiles[0]); i++) {
-        snprintf(path, sizeof(path), "%s/%s", start, startFiles[i]);
+    for (i = 0; i < sizeof(start_files) / sizeof(start_files[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", start, start_files[i]);
         allowed((fd = open(path, O_RDONLY)) >= 0, path);
         close(fd);
     }
@@ -221,25 +221,25 @@ int main(int argc, char **argv) {
         return 2;
     }
     setbuf(stdout, NULL);
-    sFakeAbi = atoi(argv[3]);
-    allowed(initConfinement() == 0, "initConfinement");
-    printf(sAbi > 0 ? "with Landlock\n" : "without Landlock\n");
-    sibling = startSibling(argv[2], &hold);
+    s_fake_abi = atoi(argv[3]);
+    allowed(init_confinement() == 0, "init_confinement");
+    printf(s_abi > 0 ? "with Landlock\n" : "without Landlock\n");
+    sibling = start_sibling(argv[2], &hold);
 
-    session = forkSession();
+    session = fork_session();
     if (session == 0) {
-        snprintf(gSession.sandbox, sizeof(gSession.sandbox), "%s", argv[1]);
-        allowed(confineSession() == 0, "confineSession");
+        snprintf(g_session.sandbox, sizeof(g_session.sandbox), "%s", argv[1]);
+        allowed(confine_session() == 0, "confine_session");
         allowed(chdir(argv[1]) == 0, "enter the sandbox");
-        checkAllowed(start);
-        checkProcess(sibling, parent);
-        if (sAbi > 0) {
-            checkLandlock(argv[2], sibling, parent);
+        check_allowed(start);
+        check_process(sibling, parent);
+        if (s_abi > 0) {
+            check_landlock(argv[2], sibling, parent);
         }
-        _exit(sFailed);
+        _exit(s_failed);
     }
     allowed(waitpid(session, &status, 0) == session && status == 0, "the session's checks");
     close(hold);
     allowed(waitpid(sibling, &status, 0) == sibling && status == 0, "the sibling ended by itself");
-    return sFailed;
+    return s_failed;
 }

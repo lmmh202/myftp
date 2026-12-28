@@ -3,7 +3,7 @@
 #include "session.h"
 
 /** Compare two filenames for an ascending sort. */
-int cmpStr(const void *a, const void *b) {
+int cmp_str(const void *a, const void *b) {
     return strcmp(*(const char **)a, *(const char **)b);
 }
 
@@ -11,32 +11,32 @@ int cmpStr(const void *a, const void *b) {
 static struct {
     char buf[LIST_OUT_SIZE];
     size_t len;
-} sOut;
+} s_out;
 
 /** Send the buffered listing bytes on the data connection. */
-static int listFlush(void) {
-    size_t len = sOut.len;
+static int list_flush(void) {
+    size_t len = s_out.len;
 
-    sOut.len = 0;
-    return len == 0 ? 0 : netWriteFull(gSession.dataConnfd, sOut.buf, len);
+    s_out.len = 0;
+    return len == 0 ? 0 : net_write_full(g_session.data_connfd, s_out.buf, len);
 }
 
 /** Queue one listing line, ending it with CRLF and masking control bytes in it. */
-static int listLine(const char *line) {
+static int list_line(const char *line) {
     size_t len = strlen(line);
 
-    if (sOut.len + len + 3 > sizeof(sOut.buf) && listFlush() < 0) {
+    if (s_out.len + len + 3 > sizeof(s_out.buf) && list_flush() < 0) {
         return -1;
     }
-    memcpy(sOut.buf + sOut.len, line, len + 1);
-    maskControl(sOut.buf + sOut.len);
-    memcpy(sOut.buf + sOut.len + len, "\r\n", 2);
-    sOut.len += len + 2;
+    memcpy(s_out.buf + s_out.len, line, len + 1);
+    mask_control(s_out.buf + s_out.len);
+    memcpy(s_out.buf + s_out.len + len, "\r\n", 2);
+    s_out.len += len + 2;
     return 0;
 }
 
 /** Return the ls-style letter for a file type. */
-static char typeChar(mode_t mode) {
+static char type_char(mode_t mode) {
     if (S_ISDIR(mode)) {
         return 'd';
     }
@@ -56,82 +56,82 @@ static char typeChar(mode_t mode) {
 }
 
 /** Convert a file mode to an ls-style permission string. */
-void getPermStr(const struct stat *st, char *permBuf) {
-    permBuf[0] = typeChar(st->st_mode);
-    permBuf[1] = (st->st_mode & S_IRUSR) ? 'r' : '-';
-    permBuf[2] = (st->st_mode & S_IWUSR) ? 'w' : '-';
-    permBuf[3] = (st->st_mode & S_IXUSR) ? 'x' : '-';
-    permBuf[4] = (st->st_mode & S_IRGRP) ? 'r' : '-';
-    permBuf[5] = (st->st_mode & S_IWGRP) ? 'w' : '-';
-    permBuf[6] = (st->st_mode & S_IXGRP) ? 'x' : '-';
-    permBuf[7] = (st->st_mode & S_IROTH) ? 'r' : '-';
-    permBuf[8] = (st->st_mode & S_IWOTH) ? 'w' : '-';
-    permBuf[9] = (st->st_mode & S_IXOTH) ? 'x' : '-';
-    permBuf[10] = '\0';
+void get_perm_str(const struct stat *st, char *perm_buf) {
+    perm_buf[0] = type_char(st->st_mode);
+    perm_buf[1] = (st->st_mode & S_IRUSR) ? 'r' : '-';
+    perm_buf[2] = (st->st_mode & S_IWUSR) ? 'w' : '-';
+    perm_buf[3] = (st->st_mode & S_IXUSR) ? 'x' : '-';
+    perm_buf[4] = (st->st_mode & S_IRGRP) ? 'r' : '-';
+    perm_buf[5] = (st->st_mode & S_IWGRP) ? 'w' : '-';
+    perm_buf[6] = (st->st_mode & S_IXGRP) ? 'x' : '-';
+    perm_buf[7] = (st->st_mode & S_IROTH) ? 'r' : '-';
+    perm_buf[8] = (st->st_mode & S_IWOTH) ? 'w' : '-';
+    perm_buf[9] = (st->st_mode & S_IXOTH) ? 'x' : '-';
+    perm_buf[10] = '\0';
 }
 
 /** Resolve the owner and group names for a long listing. */
-void fillOwnerGroupNames(const struct stat *st, char *userBuf, size_t userBufSz,
-                         char *grpBuf, size_t grpBufSz) {
+void fill_owner_group_names(const struct stat *st, char *user_buf, size_t user_buf_sz,
+                            char *grp_buf, size_t grp_buf_sz) {
     struct passwd *pw;
     struct group *gr;
 
     pw = getpwuid(st->st_uid);
     if (pw != NULL) {
-        strncpy(userBuf, pw->pw_name, userBufSz - 1);
-        userBuf[userBufSz - 1] = '\0';
+        strncpy(user_buf, pw->pw_name, user_buf_sz - 1);
+        user_buf[user_buf_sz - 1] = '\0';
     } else {
-        intToStr((long long)st->st_uid, userBuf);
+        int_to_str((long long)st->st_uid, user_buf);
     }
 
     gr = getgrgid(st->st_gid);
     if (gr != NULL) {
-        strncpy(grpBuf, gr->gr_name, grpBufSz - 1);
-        grpBuf[grpBufSz - 1] = '\0';
+        strncpy(grp_buf, gr->gr_name, grp_buf_sz - 1);
+        grp_buf[grp_buf_sz - 1] = '\0';
     } else {
-        intToStr((long long)st->st_gid, grpBuf);
+        int_to_str((long long)st->st_gid, grp_buf);
     }
 }
 
 /** Format a modification time as ls does: the year replaces the time in old or future dates. */
-static void formatListTime(time_t mtime, char *buf, size_t bufSz) {
+static void format_list_time(time_t mtime, char *buf, size_t buf_sz) {
     time_t now = time(NULL);
-    struct tm *tmInfo = localtime(&mtime);
+    struct tm *tm_info = localtime(&mtime);
     int recent = mtime <= now && now - mtime < LIST_RECENT_S;
 
-    if (tmInfo == NULL || strftime(buf, bufSz, recent ? "%b %e %H:%M" : "%b %e  %Y", tmInfo) == 0) {
-        snprintf(buf, bufSz, "Jan  1  1970");
+    if (tm_info == NULL || strftime(buf, buf_sz, recent ? "%b %e %H:%M" : "%b %e  %Y", tm_info) == 0) {
+        snprintf(buf, buf_sz, "Jan  1  1970");
     }
 }
 
 /** Format one entry as an ls -l line, without the line ending. */
-void formatLongListLine(const struct stat *st, const char *name, char *buf, size_t bufSz) {
-    static char userBuf[256];
-    static char grpBuf[256];
+void format_long_list_line(const struct stat *st, const char *name, char *buf, size_t buf_sz) {
+    static char user_buf[256];
+    static char grp_buf[256];
     static uid_t uid;
     static gid_t gid;
     static int cached = 0;
-    char permBuf[11];
-    char timeBuf[32];
+    char perm_buf[11];
+    char time_buf[32];
 
     // Name lookups are slow and most entries share one owner, so keep the last answer.
     if (!cached || st->st_uid != uid || st->st_gid != gid) {
-        fillOwnerGroupNames(st, userBuf, sizeof(userBuf), grpBuf, sizeof(grpBuf));
+        fill_owner_group_names(st, user_buf, sizeof(user_buf), grp_buf, sizeof(grp_buf));
         uid = st->st_uid;
         gid = st->st_gid;
         cached = 1;
     }
-    getPermStr(st, permBuf);
-    formatListTime(st->st_mtime, timeBuf, sizeof(timeBuf));
-    snprintf(buf, bufSz, "%s %llu %s %s %lld %s %s", permBuf, (unsigned long long)st->st_nlink,
-             userBuf, grpBuf, (long long)st->st_size, timeBuf, name);
+    get_perm_str(st, perm_buf);
+    format_list_time(st->st_mtime, time_buf, sizeof(time_buf));
+    snprintf(buf, buf_sz, "%s %llu %s %s %lld %s %s", perm_buf, (unsigned long long)st->st_nlink,
+             user_buf, grp_buf, (long long)st->st_size, time_buf, name);
 }
 
 /**
  * Read up to LIST_SORT_MAX more names. Returns the number read (0 at the end
  * of the directory) or -1, in which case no name is left allocated.
  */
-static int readNames(DIR *dp, int showHidden, char **names) {
+static int read_names(DIR *dp, int show_hidden, char **names) {
     struct dirent *de;
     int count = 0;
 
@@ -143,7 +143,7 @@ static int readNames(DIR *dp, int showHidden, char **names) {
             }
             break;
         }
-        if (!showHidden && de->d_name[0] == '.') {
+        if (!show_hidden && de->d_name[0] == '.') {
             continue;
         }
         if ((names[count] = strdup(de->d_name)) == NULL) {
@@ -161,18 +161,18 @@ static int readNames(DIR *dp, int showHidden, char **names) {
 }
 
 /** Send one entry of the directory at the resolved path dir; one deleted since it was read is skipped. */
-static int sendEntry(DIR *dp, const char *dir, const char *name, int longFmt) {
+static int send_entry(DIR *dp, const char *dir, const char *name, int long_fmt) {
     char buf[LIST_LINE_SIZE];
     struct stat st;
 
-    if (!longFmt) {
-        return listLine(name);       // RFC 959 NLST: one bare name per line
+    if (!long_fmt) {
+        return list_line(name);      // RFC 959 NLST: one bare name per line
     }
-    if (statEntry(dirfd(dp), dir, name, &st) < 0) {
+    if (stat_entry(dirfd(dp), dir, name, &st) < 0) {
         return errno == ENOENT ? 0 : -1;
     }
-    formatLongListLine(&st, name, buf, sizeof(buf));
-    return listLine(buf);
+    format_long_list_line(&st, name, buf, sizeof(buf));
+    return list_line(buf);
 }
 
 /**
@@ -180,7 +180,7 @@ static int sendEntry(DIR *dp, const char *dir, const char *name, int longFmt) {
  * out sorted; a larger directory is sent complete, in sorted runs of that size,
  * so memory stays bounded.
  */
-static int sendDirectory(DIR *dp, const char *dir, int showHidden, int longFmt) {
+static int send_directory(DIR *dp, const char *dir, int show_hidden, int long_fmt) {
     char **names = malloc(LIST_SORT_MAX * sizeof(*names));
     int count;
     int i;
@@ -189,28 +189,28 @@ static int sendDirectory(DIR *dp, const char *dir, int showHidden, int longFmt) 
     if (names == NULL) {
         return -1;
     }
-    while (rc == 0 && (count = readNames(dp, showHidden, names)) != 0) {
+    while (rc == 0 && (count = read_names(dp, show_hidden, names)) != 0) {
         if (count < 0) {
             rc = -1;
             break;
         }
-        qsort(names, (size_t)count, sizeof(char *), cmpStr);
+        qsort(names, (size_t)count, sizeof(char *), cmp_str);
         for (i = 0; i < count; i++) {
             if (rc == 0) {
-                rc = sendEntry(dp, dir, names[i], longFmt);
+                rc = send_entry(dp, dir, names[i], long_fmt);
             }
             free(names[i]);
         }
     }
     free(names);
-    return rc == 0 ? listFlush() : -1;
+    return rc == 0 ? list_flush() : -1;
 }
 
 /**
  * Split "-al path" into flags and path. Only a first word made of 'a' and 'l'
  * is a flag, whatever exists on disk; a file named "-al" is reached as "./-al".
  */
-static char *parseListArg(char *arg, int *hidden, int *longFmt) {
+static char *parse_list_arg(char *arg, int *hidden, int *long_fmt) {
     size_t n;
     char *p;
 
@@ -223,15 +223,15 @@ static char *parseListArg(char *arg, int *hidden, int *longFmt) {
     }
     for (p = arg + 1; p < arg + n; p++) {
         *hidden |= *p == 'a';
-        *longFmt |= *p == 'l';
+        *long_fmt |= *p == 'l';
     }
     return arg[n] == ' ' ? arg + n + 1 : NULL;
 }
 
 /** Send an NLST or LIST listing over the data channel. */
-int execDirListXfer(int connfd, char *arg, int isList) {
-    int showHidden = isList;
-    int longFmt = isList;
+int exec_dir_list_xfer(int connfd, char *arg, int is_list) {
+    int show_hidden = is_list;
+    int long_fmt = is_list;
     const char *name;
     char real[PATH_LEN];
     char buf[LIST_LINE_SIZE];
@@ -240,52 +240,52 @@ int execDirListXfer(int connfd, char *arg, int isList) {
     int fd;
     int rc;
 
-    if (!dataChannelReady()) {
-        return sendReply(connfd, 425, "Use PORT or PASV first.");
+    if (!data_channel_ready()) {
+        return send_reply(connfd, 425, "Use PORT or PASV first.");
     }
 
-    name = parseListArg(arg, &showHidden, &longFmt);
+    name = parse_list_arg(arg, &show_hidden, &long_fmt);
     if (name == NULL || name[0] == '\0') {
         name = ".";
     }
     // Opened before 150, so an unreadable directory fails without a data connection.
-    if (resolvePath(name, PATH_FOLLOW, real, sizeof(real)) < 0 || statResolved(real, &st) < 0) {
-        return send550NoSuchPath(connfd, name);
+    if (resolve_path(name, PATH_FOLLOW, real, sizeof(real)) < 0 || stat_resolved(real, &st) < 0) {
+        return send_550_no_such_path(connfd, name);
     }
     if (S_ISDIR(st.st_mode)) {
-        fd = openDirResolved(real);
+        fd = open_dir_resolved(real);
         if (fd < 0 || (dp = fdopendir(fd)) == NULL) {
             if (fd >= 0) {
                 close(fd);
             }
-            return send550NoSuchPath(connfd, name);
+            return send_550_no_such_path(connfd, name);
         }
     }
 
-    if (sendReply(connfd, 150, "Opening data connection for directory list.") < 0 ||
-        attachDataConn() < 0) {
+    if (send_reply(connfd, 150, "Opening data connection for directory list.") < 0 ||
+        attach_data_conn() < 0) {
         if (dp != NULL) {
             closedir(dp);
         }
-        return sendReply(connfd, 425, "Cannot open data connection.");
+        return send_reply(connfd, 425, "Cannot open data connection.");
     }
 
-    sOut.len = 0;
+    s_out.len = 0;
     if (dp != NULL) {
-        rc = sendDirectory(dp, real, showHidden, longFmt);
+        rc = send_directory(dp, real, show_hidden, long_fmt);
         closedir(dp);
     } else {
-        if (longFmt) {
-            formatLongListLine(&st, name, buf, sizeof(buf));
+        if (long_fmt) {
+            format_long_list_line(&st, name, buf, sizeof(buf));
         }
-        rc = listLine(longFmt ? buf : name) < 0 ? -1 : listFlush();
+        rc = list_line(long_fmt ? buf : name) < 0 ? -1 : list_flush();
     }
 
     if (rc == 0) {
-        rc = finishDataConn();
+        rc = finish_data_conn();
     } else {
-        closeDataConn();
+        close_data_conn();
     }
-    return sendReply(connfd, rc < 0 ? 550 : 226,
-                     rc < 0 ? "Failed transmission." : "Complete transmission.");
+    return send_reply(connfd, rc < 0 ? 550 : 226,
+                      rc < 0 ? "Failed transmission." : "Complete transmission.");
 }

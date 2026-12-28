@@ -3,7 +3,7 @@
 #include "session.h"
 
 /** Write a string to fd. */
-void writeStrFd(int fd, const char *s) {
+void write_str_fd(int fd, const char *s) {
     if (write(fd, s, strlen(s)) < 0) {
         return;                      // diagnostics are best-effort
     }
@@ -13,7 +13,7 @@ void writeStrFd(int fd, const char *s) {
  * Send one reply line, always ending in CRLF, and record it on stdout and in
  * the logfile with an optional note.
  */
-static int writeReply(int connfd, int code, const char *msg, const char *note) {
+static int write_reply(int connfd, int code, const char *msg, const char *note) {
     char line[MAX_REPLY_TEXT + 64];
     size_t len = strlen(msg);
     char *p;
@@ -32,46 +32,46 @@ static int writeReply(int connfd, int code, const char *msg, const char *note) {
         }
     }
     memcpy(line + len, "\r\n", 3);
-    if (netWriteFull(connfd, line, len + 2) < 0) {
+    if (net_write_full(connfd, line, len + 2) < 0) {
         return -1;
     }
 
     snprintf(line + len, sizeof(line) - len, "%s", note);
-    maskControl(line);
-    logClient(gSession.loggedIn ? gSession.clientUser : "", line);
+    mask_control(line);
+    log_client(g_session.logged_in ? g_session.client_user : "", line);
     len = strlen(line);
     memcpy(line + len, "\n", 2);
-    writeStrFd(STDOUT_FILENO, line);
+    write_str_fd(STDOUT_FILENO, line);
     return 0;
 }
 
 /** Send a reply on the control connection and record it on stdout and in the logfile. */
-int sendReply(int connfd, int code, const char *msg) {
-    return writeReply(connfd, code, msg, "");
+int send_reply(int connfd, int code, const char *msg) {
+    return write_reply(connfd, code, msg, "");
 }
 
 /** Send a reply and add the byte count to the log entry of a completed transfer. */
-int sendReplyLogged(int connfd, int code, const char *msg, size_t xferBytes) {
+int send_reply_logged(int connfd, int code, const char *msg, size_t xfer_bytes) {
     char note[32] = "";
 
-    if (xferBytes > 0 && code == 226) {
-        snprintf(note, sizeof(note), " | %zu bytes", xferBytes);
+    if (xfer_bytes > 0 && code == 226) {
+        snprintf(note, sizeof(note), " | %zu bytes", xfer_bytes);
     }
-    return writeReply(connfd, code, msg, note);
+    return write_reply(connfd, code, msg, note);
 }
 
 /** Convert a long long integer to a decimal string. */
-void intToStr(long long val, char *buf) {
+void int_to_str(long long val, char *buf) {
     char tmp[32];
     int i;
     int len;
-    int isNeg;
+    int is_neg;
 
     i = 0;
-    isNeg = 0;
+    is_neg = 0;
 
     if (val < 0) {
-        isNeg = 1;
+        is_neg = 1;
         val = -val;
     }
 
@@ -87,7 +87,7 @@ void intToStr(long long val, char *buf) {
     }
 
     len = 0;
-    if (isNeg) {
+    if (is_neg) {
         buf[len++] = '-';
     }
 
@@ -99,15 +99,15 @@ void intToStr(long long val, char *buf) {
 }
 
 /** Reply 550 for a file or directory that cannot be found. */
-int send550NotFound(int connfd, const char *arg) {
+int send_550_not_found(int connfd, const char *arg) {
     char msg[BUF_SIZE];
 
     snprintf(msg, sizeof(msg), "%s: Can't find such file or directory.", arg);
-    return sendReply(connfd, 550, msg);
+    return send_reply(connfd, 550, msg);
 }
 
 /** Reply 550 for an NLST or LIST path that does not exist. */
-int send550NoSuchPath(int connfd, const char *arg) {
+int send_550_no_such_path(int connfd, const char *arg) {
     char msg[BUF_SIZE];
     const char *name;
 
@@ -116,5 +116,5 @@ int send550NoSuchPath(int connfd, const char *arg) {
         name = ".";
     }
     snprintf(msg, sizeof(msg), "%s: No such file or directory.", name);
-    return sendReply(connfd, 550, msg);
+    return send_reply(connfd, 550, msg);
 }

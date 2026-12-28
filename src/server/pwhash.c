@@ -6,10 +6,10 @@
 
 #define PW_PREFIX "$pbkdf2-sha256$"
 
-static struct termios sSavedTty;     // terminal modes to restore after the password prompt
+static struct termios s_saved_tty;   // terminal modes to restore after the password prompt
 
 /** Fill out with random bytes from the kernel. */
-int randomBytes(unsigned char *out, size_t len) {
+int random_bytes(unsigned char *out, size_t len) {
     size_t got = 0;
     ssize_t n;
     int fd = open("/dev/urandom", O_RDONLY);
@@ -25,7 +25,7 @@ int randomBytes(unsigned char *out, size_t len) {
 }
 
 /** Write len bytes as lowercase hex; out needs len * 2 + 1 bytes. */
-void toHex(const unsigned char *raw, size_t len, char *out) {
+void to_hex(const unsigned char *raw, size_t len, char *out) {
     size_t i;
 
     out[0] = '\0';
@@ -35,7 +35,7 @@ void toHex(const unsigned char *raw, size_t len, char *out) {
 }
 
 /** Return the value of a hex digit, or -1. */
-static int hexValue(char c) {
+static int hex_value(char c) {
     if (c >= '0' && c <= '9') {
         return c - '0';
     }
@@ -46,12 +46,12 @@ static int hexValue(char c) {
 }
 
 /** Read exactly len bytes of lowercase hex; returns the end, or NULL. */
-static const char *fromHex(const char *p, unsigned char *out, size_t len) {
+static const char *from_hex(const char *p, unsigned char *out, size_t len) {
     size_t i;
 
     for (i = 0; i < len; i++) {
-        int hi = hexValue(p[0]);
-        int lo = hi < 0 ? -1 : hexValue(p[1]);
+        int hi = hex_value(p[0]);
+        int lo = hi < 0 ? -1 : hex_value(p[1]);
 
         if (lo < 0) {
             return NULL;
@@ -66,7 +66,7 @@ static const char *fromHex(const char *p, unsigned char *out, size_t len) {
  * Parse a $pbkdf2-sha256$<iterations>$<salt>$<hash> field that ends at ':' or
  * the end of the line. The iteration limit keeps a typo from hanging logins.
  */
-int parsePwHash(const char *field, struct pwHash *out) {
+int parse_pw_hash(const char *field, struct pw_hash *out) {
     const char *p = field + strlen(PW_PREFIX);
 
     if (strncmp(field, PW_PREFIX, strlen(PW_PREFIX)) != 0 || *p == '0') {
@@ -80,8 +80,8 @@ int parsePwHash(const char *field, struct pwHash *out) {
         }
     }
     if (out->iterations == 0 || *p != '$' ||
-        (p = fromHex(p + 1, out->salt, sizeof(out->salt))) == NULL || *p != '$' ||
-        (p = fromHex(p + 1, out->hash, sizeof(out->hash))) == NULL) {
+        (p = from_hex(p + 1, out->salt, sizeof(out->salt))) == NULL || *p != '$' ||
+        (p = from_hex(p + 1, out->hash, sizeof(out->hash))) == NULL) {
         return -1;
     }
     return (*p == '\0' || strchr(":\r\n", *p) != NULL) ? 0 : -1;
@@ -92,7 +92,7 @@ int parsePwHash(const char *field, struct pwHash *out) {
  * (at least pw->iterations) and compares every byte, so the time taken does
  * not depend on the entry or on how much of the hash matches.
  */
-int pwHashMatch(const struct pwHash *pw, uint32_t cost, const char *password) {
+int pw_hash_match(const struct pw_hash *pw, uint32_t cost, const char *password) {
     unsigned char hash[SHA256_LEN];
     unsigned char unused[SHA256_LEN];
     uint32_t used = pw->iterations;
@@ -102,9 +102,9 @@ int pwHashMatch(const struct pwHash *pw, uint32_t cost, const char *password) {
     if (used == 0) {                 // the dummy for an unknown user
         used = cost;
     }
-    pbkdf2Sha256(password, strlen(password), pw->salt, sizeof(pw->salt), used, hash);
+    pbkdf2_sha256(password, strlen(password), pw->salt, sizeof(pw->salt), used, hash);
     if (used < cost) {
-        pbkdf2Sha256(password, strlen(password), pw->salt, sizeof(pw->salt), cost - used, unused);
+        pbkdf2_sha256(password, strlen(password), pw->salt, sizeof(pw->salt), cost - used, unused);
     }
     for (i = 0; i < sizeof(hash); i++) {
         diff |= hash[i] ^ pw->hash[i];
@@ -113,14 +113,14 @@ int pwHashMatch(const struct pwHash *pw, uint32_t cost, const char *password) {
 }
 
 /** Turn echo back on, then let the signal end the process as usual. */
-static void promptSignalHandler(int signo) {
-    tcsetattr(STDIN_FILENO, TCSANOW, &sSavedTty);
+static void prompt_signal_handler(int signo) {
+    tcsetattr(STDIN_FILENO, TCSANOW, &s_saved_tty);
     signal(signo, SIG_DFL);
     raise(signo);                    // delivered when this handler returns
 }
 
 /** Read one password line from stdin without its line ending; NULL if there is none. */
-static char *readPasswordLine(const char *prompt) {
+static char *read_password_line(const char *prompt) {
     char *line = NULL;
     size_t cap = 0;
     ssize_t len;
@@ -142,31 +142,31 @@ static char *readPasswordLine(const char *prompt) {
 }
 
 /** Ask for a password twice on the terminal with echo off; NULL on failure. */
-static char *promptPassword(void) {
+static char *prompt_password(void) {
     struct termios quiet;
     char *first;
     char *second = NULL;
 
-    if (tcgetattr(STDIN_FILENO, &sSavedTty) < 0) {
+    if (tcgetattr(STDIN_FILENO, &s_saved_tty) < 0) {
         return NULL;
     }
-    signal(SIGINT, promptSignalHandler);
-    signal(SIGTERM, promptSignalHandler);
-    signal(SIGHUP, promptSignalHandler);
-    signal(SIGQUIT, promptSignalHandler);
-    quiet = sSavedTty;
+    signal(SIGINT, prompt_signal_handler);
+    signal(SIGTERM, prompt_signal_handler);
+    signal(SIGHUP, prompt_signal_handler);
+    signal(SIGQUIT, prompt_signal_handler);
+    quiet = s_saved_tty;
     quiet.c_lflag &= ~(tcflag_t)ECHO;
     quiet.c_lflag |= ECHONL;
     if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet) < 0) {
         return NULL;                 // never read a password with echo on
     }
 
-    first = readPasswordLine("Password: ");
+    first = read_password_line("Password: ");
     if (first != NULL) {
-        second = readPasswordLine("Repeat password: ");
+        second = read_password_line("Repeat password: ");
     }
 
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &sSavedTty);
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &s_saved_tty);
     if (first != NULL && (second == NULL || strcmp(first, second) != 0)) {
         free(first);
         first = NULL;
@@ -176,27 +176,27 @@ static char *promptPassword(void) {
 }
 
 /** Run "srv hashpw": read a password and print the hash field for passwd. */
-int hashPasswordMain(void) {
+int hash_password_main(void) {
     unsigned char salt[PW_SALT_LEN];
     unsigned char hash[SHA256_LEN];
-    char saltHex[PW_SALT_LEN * 2 + 1];
-    char hashHex[SHA256_LEN * 2 + 1];
-    char *password = isatty(STDIN_FILENO) ? promptPassword() : readPasswordLine("");
+    char salt_hex[PW_SALT_LEN * 2 + 1];
+    char hash_hex[SHA256_LEN * 2 + 1];
+    char *password = isatty(STDIN_FILENO) ? prompt_password() : read_password_line("");
 
     if (password == NULL) {
         fprintf(stderr, "hashpw: no usable password (it must be the same both times, "
                 "one line and at most %d bytes)\n", PW_MAX_LEN);
         return 1;
     }
-    if (randomBytes(salt, sizeof(salt)) < 0) {
+    if (random_bytes(salt, sizeof(salt)) < 0) {
         fprintf(stderr, "hashpw: cannot read /dev/urandom\n");
         free(password);
         return 1;
     }
-    pbkdf2Sha256(password, strlen(password), salt, sizeof(salt), PW_ITERATIONS, hash);
+    pbkdf2_sha256(password, strlen(password), salt, sizeof(salt), PW_ITERATIONS, hash);
     free(password);
-    toHex(salt, sizeof(salt), saltHex);
-    toHex(hash, sizeof(hash), hashHex);
-    printf(PW_PREFIX "%d$%s$%s\n", PW_ITERATIONS, saltHex, hashHex);
+    to_hex(salt, sizeof(salt), salt_hex);
+    to_hex(hash, sizeof(hash), hash_hex);
+    printf(PW_PREFIX "%d$%s$%s\n", PW_ITERATIONS, salt_hex, hash_hex);
     return fflush(stdout) == 0 ? 0 : 1;
 }

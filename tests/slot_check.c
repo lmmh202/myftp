@@ -1,11 +1,11 @@
-// Checks how reserveSlot in main.c shares the slots between networks that no
+// Checks how reserve_slot in main.c shares the slots between networks that no
 // test client can come from. Run by LimitTests, linked with the rest of srv.
 
-#define main srvMain
+#define main srv_main
 #include "main.c"
 #undef main
 
-static int sFailed;
+static int s_failed;
 
 /** Fill the first n slots with sessions from addresses made from a format with one %x. */
 static void fill(const char *format, int first, int n) {
@@ -14,17 +14,17 @@ static void fill(const char *format, int first, int n) {
 
     for (i = first; i < first + n; i++) {
         snprintf(text, sizeof(text), format, i);
-        if (parseAddr(text, &sChildren[i].peer) < 0) {
+        if (parse_addr(text, &s_children[i].peer) < 0) {
             printf("bad address %s\n", text);
-            sFailed = 1;
+            s_failed = 1;
         }
-        sChildren[i].pid = 1;
+        s_children[i].pid = 1;
     }
 }
 
 /** End every session. */
 static void clear(void) {
-    memset(sChildren, 0, sizeof(sChildren));
+    memset(s_children, 0, sizeof(s_children));
 }
 
 /** Check whether a client gets in: want is part of the refusal, or NULL for a slot. */
@@ -33,15 +33,15 @@ static void expect(const char *client, const char *want) {
     const char *why = "a slot";
     int slot;
 
-    if (parseAddr(client, &peer) < 0) {
+    if (parse_addr(client, &peer) < 0) {
         printf("bad address %s\n", client);
-        sFailed = 1;
+        s_failed = 1;
         return;
     }
-    slot = reserveSlot(&peer, &why);
-    if (want == NULL ? slot < 0 || sChildren[slot].pid != 0 : slot >= 0 || strstr(why, want) == NULL) {
+    slot = reserve_slot(&peer, &why);
+    if (want == NULL ? slot < 0 || s_children[slot].pid != 0 : slot >= 0 || strstr(why, want) == NULL) {
         printf("%s: got %s, want %s\n", client, why, want != NULL ? want : "a slot");
-        sFailed = 1;
+        s_failed = 1;
     }
 }
 
@@ -80,7 +80,7 @@ int main(void) {
     expect("10.0.0.1", NULL);
 
     // A freed slot is found and given out again.
-    sChildren[4].pid = 0;
+    s_children[4].pid = 0;
     expect("2001:db8:1:ffff::1", NULL);
 
     // The busy limit never raises a lower MYFTP_MAX_PER_IP.
@@ -100,5 +100,5 @@ int main(void) {
         fill("10.0.%d.1", i, 1);
     }
     expect("10.1.0.1", "full");
-    return sFailed;
+    return s_failed;
 }
