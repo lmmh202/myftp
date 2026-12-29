@@ -22,6 +22,8 @@ services:
       # older npm clients depend on it.
       MYFTP_TLS_CERT: /certs/ftp.crt
       MYFTP_TLS_KEY: /certs/ftp.key
+      # Clients may register accounts, over TLS only. To delete one, remove its line; no restart is needed.
+      MYFTP_ACCOUNTS: /var/lib/myftp/accounts
     ports:
       - "2121:2121"
       - "30000-30019:30000-30019"
@@ -31,6 +33,7 @@ services:
     volumes:
       - sessions:/sessions
       - logs:/var/log/myftp
+      - accounts:/var/lib/myftp
       # Must exist on the host first, or the container does not start: the directory
       # /opt/myftp-certs (0750, root:10001) with ftp.crt (0444) and ftp.key (0400), both owned
       # by 10001:10001. lmmh202/infra copies them from Caddy. To renew them, rename new files
@@ -74,6 +77,8 @@ services:
 
 volumes:
   logs:
+  # Password hashes of registered accounts. Losing this volume loses every account.
+  accounts:
   # Shared by both services. Worst case: 20 live and 20 ended sessions (kept 10 minutes
   # for the web view) at the 10MB quota each, 400MB.
   sessions:

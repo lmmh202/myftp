@@ -21,11 +21,13 @@ static volatile char *s_keep[MAX_CLIENTS_CAP];
 
 // What the main loop waits for; poll ignores an entry whose fd is -1.
 // Each family has its own listener, so IPv4 clients never show up as ::ffff:a.b.c.d.
+// With accounts, the parent's ends of the sessions' socket pairs follow, by slot.
 enum { POLL_WAKE, POLL_LISTEN, POLL_LISTEN6, POLL_COUNT };
-static struct pollfd s_poll[POLL_COUNT] = {
+static struct pollfd s_poll[POLL_COUNT + MAX_CLIENTS_CAP] = {
     [POLL_WAKE] = { .fd = -1 },
     [POLL_LISTEN] = { .fd = -1 },
     [POLL_LISTEN6] = { .fd = -1 },
+    [POLL_COUNT ... POLL_COUNT + MAX_CLIENTS_CAP - 1] = { .fd = -1, .events = POLLIN },
 };
 
 static int s_wake_fd = -1;           // write end of the pipe behind POLL_WAKE
@@ -101,8 +103,33 @@ static int init_keep(void) {
     return 0;
 }
 
+/** Close the parent's end of a session's socket pair. */
+static void close_channel(int slot) {
+    if (s_poll[POLL_COUNT + slot].fd >= 0) {
+        close(s_poll[POLL_COUNT + slot].fd);
+        s_poll[POLL_COUNT + slot].fd = -1;
+    }
+}
+
+/** Create the socket pair of a session; *session_end stays -1 when there are no accounts. */
+static int open_channel(int slot, int *session_end) {
+    int fds[2];
+
+    if (!accounts_ready()) {
+        return 0;
+    }
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, fds) < 0) {
+        return -1;
+    }
+    s_poll[POLL_COUNT + slot].fd = fds[0];
+    *session_end = fds[1];
+    return set_nonblock(fds[0], 1);
+}
+
 /** Free the slot of a finished session and settle its sandbox. */
 static void end_session(int slot) {
+    close_channel(slot);
+    forget_online(slot);
     end_sandbox(s_children[slot].sandbox, *s_keep[slot]);
     memset(&s_children[slot], 0, sizeof(s_children[slot]));
 }
@@ -266,7 +293,7 @@ static void close_listeners(void) {
 }
 
 /** In the child: drop what belongs to the parent, serve one client and exit. */
-static void run_session(int slot, int connfd, const struct sockaddr_storage *peer,
+static void run_session(int slot, int connfd, int channel, const struct sockaddr_storage *peer,
                         const sigset_t *mask) {
     static const struct rlimit no_core = { 0, 0 };
     char sandbox[PATH_LEN];
@@ -280,6 +307,10 @@ static void run_session(int slot, int connfd, const struct sockaddr_storage *pee
     close_listeners();
     close(s_poll[POLL_WAKE].fd);
     close(s_wake_fd);
+    for (i = 0; i < MAX_CLIENTS_CAP; i++) {
+        close_channel((int)i);       // with these, it could answer in the parent's place
+    }
+    enter_channel(channel);
 
     // The table names every live sandbox, and the name is the key to its web view.
     // volatile keeps the compiler from dropping a wipe that nothing reads back.
@@ -312,6 +343,7 @@ static void accept_client(int listenfd) {
     pid_t pid = -1;
     const char *why;
     int slot;
+    int channel = -1;
     int connfd = accept(listenfd, (struct sockaddr *)&peer, &peer_len);
 
     if (connfd < 0) {
@@ -328,17 +360,22 @@ static void accept_client(int listenfd) {
 
     // Settled before fork, so the parent can clean up even if the child dies at once.
     *s_keep[slot] = 0;
-    if (new_sandbox_path(s_children[slot].sandbox, sizeof(s_children[slot].sandbox)) == 0) {
+    if (new_sandbox_path(s_children[slot].sandbox, sizeof(s_children[slot].sandbox)) == 0 &&
+        open_channel(slot, &channel) == 0) {
         // A signal sent to the child waits until it has dropped the parent's handlers.
         sigfillset(&all);
         sigprocmask(SIG_BLOCK, &all, &prev);
         pid = fork_session();
         if (pid == 0) {
-            run_session(slot, connfd, &peer, &prev);
+            run_session(slot, connfd, channel, &peer, &prev);
         }
         sigprocmask(SIG_SETMASK, &prev, NULL);
     }
+    if (channel >= 0) {
+        close(channel);
+    }
     if (pid < 0) {
+        close_channel(slot);
         write_str_fd(connfd, "421 Cannot start a session, try again later.\r\n");
         memset(&s_children[slot], 0, sizeof(s_children[slot]));
     } else {
@@ -393,7 +430,7 @@ int main(int argc, char **argv) {
     }
 
     open_log();
-    if (init_tls() < 0) {
+    if (init_tls() < 0 || init_accounts() < 0) {
         return 1;
     }
     if (open_listeners((unsigned short)atoi(argv[1])) < 0) {
@@ -414,7 +451,7 @@ int main(int argc, char **argv) {
     while (!s_stop) {
         // Wake up at least every SWEEP_INTERVAL_MS to delete expired sandboxes.
         sweep_sandboxes();
-        if (poll(s_poll, POLL_COUNT, SWEEP_INTERVAL_MS) < 0) {
+        if (poll(s_poll, POLL_COUNT + (accounts_ready() ? MAX_CLIENTS_CAP : 0), SWEEP_INTERVAL_MS) < 0) {
             continue;                // EINTR; the wake pipe is readable now
         }
         while (read(s_poll[POLL_WAKE].fd, drain, sizeof(drain)) > 0) {
@@ -424,6 +461,13 @@ int main(int argc, char **argv) {
         }
         reap_sessions();             // before accepting, so freed slots are available
         reload_tls();                // and new sessions inherit the latest certificate
+        // One request each, so that no session can keep the others waiting.
+        for (i = 0; i < MAX_CLIENTS_CAP; i++) {
+            if (s_poll[POLL_COUNT + i].fd >= 0 && s_poll[POLL_COUNT + i].revents != 0 &&
+                answer_session(i, s_poll[POLL_COUNT + i].fd, &s_children[i].peer) < 0) {
+                close_channel(i);
+            }
+        }
         for (i = POLL_LISTEN; i < POLL_COUNT; i++) {
             if (s_poll[i].revents != 0) {
                 accept_client(s_poll[i].fd);

@@ -2,6 +2,8 @@
 
 #include "session.h"
 
+#include <strings.h>
+
 static int s_log_fd = -1;            // opened by the parent; -1 if there is no log
 
 /** Write the log path: MYFTP_LOG, or else the logfile beside the srv executable. */
@@ -115,6 +117,8 @@ void log_cmd_line(const char *cmd, const char *arg) {
 
     if (strstr(cmd, "PASS") != NULL) {
         snprintf(line, sizeof(line), "PASS ****");
+    } else if (strstr(cmd, "SITE") != NULL && (arg == NULL || strcasecmp(arg, "WHO") != 0)) {
+        snprintf(line, sizeof(line), "SITE ****"); // SITE REGISTER holds a password, however it is spelled
     } else {
         snprintf(line, sizeof(line), "%s%s%s", cmd, arg != NULL ? " " : "", arg != NULL ? arg : "");
     }

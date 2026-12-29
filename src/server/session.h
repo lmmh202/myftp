@@ -61,6 +61,10 @@
 #define PW_ITERATIONS 600000
 #define PW_MAX_ITERATIONS 5000000
 #define PW_MAX_LEN 1024
+#define PW_FIELD_LEN 160             // room for a formatted hash
+#define ACCOUNT_NAME_MIN 3
+#define ACCOUNT_NAME_MAX 20
+#define ACCOUNT_PW_MIN 8
 
 // State of the one client session handled by this forked process.
 struct session {
@@ -97,6 +101,16 @@ struct pw_hash {
     unsigned char hash[SHA256_LEN];
 };
 
+// What the parent answers to a session that asks for an account.
+enum {
+    ACCOUNT_OK,
+    ACCOUNT_UNKNOWN,                 // no such account, or a name that cannot be one
+    ACCOUNT_TAKEN,
+    ACCOUNT_LIMITED,                 // too many attempts or registrations from this network
+    ACCOUNT_FULL,
+    ACCOUNT_FAILED,
+};
+
 // main.c
 int env_positive(const char *name, int def);
 
@@ -112,11 +126,26 @@ char *trim_arg(char *arg);
 int dispatch_ftp_cmd(int connfd, char *cmd, char *arg);
 void process_client_session(int connfd, const struct sockaddr_storage *peer);
 
+// accounts.c
+int accounts_ready(void);
+int valid_account_name(const char *name);
+int init_accounts(void);
+int answer_session(int slot, int fd, const struct sockaddr_storage *peer);
+void forget_online(int slot);
+void enter_channel(int fd);
+int look_up_account(const char *name, struct pw_hash *pw, uint32_t *cost);
+int register_account(const char *name, const char *password);
+void report_online(const char *name);
+const char *register_password(const char *arg);
+int exec_site(int connfd, char *arg);
+
 // auth.c
 int ip_octet_match(const char *pattern_oct, const char *client_oct);
 int ip_pattern_match(const char *pattern, const char *client_ip);
 int check_client_access(const struct sockaddr_storage *client);
+int parse_passwd_line(char *line, struct pw_hash *pw);
 int check_passwd_file(void);
+int in_passwd(const char *user);
 int user_match(const char *user, const char *passwd);
 int read_motd_welcome(char *out, size_t out_sz);
 int handle_auth_cmd(int connfd, char *cmd, char *arg1);
@@ -136,6 +165,8 @@ int secure_data_conn(void);
 int random_bytes(unsigned char *out, size_t len);
 void to_hex(const unsigned char *raw, size_t len, char *out);
 int parse_pw_hash(const char *field, struct pw_hash *out);
+int make_pw_hash(const char *password, struct pw_hash *out);
+void format_pw_hash(const struct pw_hash *pw, char *out, size_t out_sz);
 int pw_hash_match(const struct pw_hash *pw, uint32_t cost, const char *password);
 int hash_password_main(void);
 

@@ -3,25 +3,17 @@
 #include "session.h"
 
 #include <termios.h>
+#ifdef __APPLE__
+#include <sys/random.h>             // getentropy, which glibc has in unistd.h
+#endif
 
 #define PW_PREFIX "$pbkdf2-sha256$"
 
 static struct termios s_saved_tty;   // terminal modes to restore after the password prompt
 
-/** Fill out with random bytes from the kernel. */
+/** Fill out with at most 256 random bytes from the kernel, without a file that Landlock would deny. */
 int random_bytes(unsigned char *out, size_t len) {
-    size_t got = 0;
-    ssize_t n;
-    int fd = open("/dev/urandom", O_RDONLY);
-
-    if (fd < 0) {
-        return -1;
-    }
-    while (got < len && (n = read(fd, out + got, len - got)) > 0) {
-        got += (size_t)n;
-    }
-    close(fd);
-    return got == len ? 0 : -1;
+    return getentropy(out, len);
 }
 
 /** Write len bytes as lowercase hex; out needs len * 2 + 1 bytes. */
@@ -85,6 +77,26 @@ int parse_pw_hash(const char *field, struct pw_hash *out) {
         return -1;
     }
     return (*p == '\0' || strchr(":\r\n", *p) != NULL) ? 0 : -1;
+}
+
+/** Hash a password with a new random salt. */
+int make_pw_hash(const char *password, struct pw_hash *out) {
+    out->iterations = PW_ITERATIONS;
+    if (random_bytes(out->salt, sizeof(out->salt)) < 0) {
+        return -1;
+    }
+    pbkdf2_sha256(password, strlen(password), out->salt, sizeof(out->salt), out->iterations, out->hash);
+    return 0;
+}
+
+/** Write a hash as the field that parse_pw_hash reads; PW_FIELD_LEN bytes are enough. */
+void format_pw_hash(const struct pw_hash *pw, char *out, size_t out_sz) {
+    char salt_hex[PW_SALT_LEN * 2 + 1];
+    char hash_hex[SHA256_LEN * 2 + 1];
+
+    to_hex(pw->salt, sizeof(pw->salt), salt_hex);
+    to_hex(pw->hash, sizeof(pw->hash), hash_hex);
+    snprintf(out, out_sz, PW_PREFIX "%u$%s$%s", (unsigned)pw->iterations, salt_hex, hash_hex);
 }
 
 /**
@@ -177,10 +189,8 @@ static char *prompt_password(void) {
 
 /** Run "srv hashpw": read a password and print the hash field for passwd. */
 int hash_password_main(void) {
-    unsigned char salt[PW_SALT_LEN];
-    unsigned char hash[SHA256_LEN];
-    char salt_hex[PW_SALT_LEN * 2 + 1];
-    char hash_hex[SHA256_LEN * 2 + 1];
+    struct pw_hash pw;
+    char field[PW_FIELD_LEN];
     char *password = isatty(STDIN_FILENO) ? prompt_password() : read_password_line("");
 
     if (password == NULL) {
@@ -188,15 +198,13 @@ int hash_password_main(void) {
                 "one line and at most %d bytes)\n", PW_MAX_LEN);
         return 1;
     }
-    if (random_bytes(salt, sizeof(salt)) < 0) {
-        fprintf(stderr, "hashpw: cannot read /dev/urandom\n");
+    if (make_pw_hash(password, &pw) < 0) {
+        fprintf(stderr, "hashpw: cannot get random bytes\n");
         free(password);
         return 1;
     }
-    pbkdf2_sha256(password, strlen(password), salt, sizeof(salt), PW_ITERATIONS, hash);
     free(password);
-    to_hex(salt, sizeof(salt), salt_hex);
-    to_hex(hash, sizeof(hash), hash_hex);
-    printf(PW_PREFIX "%d$%s$%s\n", PW_ITERATIONS, salt_hex, hash_hex);
+    format_pw_hash(&pw, field, sizeof(field));
+    printf("%s\n", field);
     return fflush(stdout) == 0 ? 0 : 1;
 }

@@ -96,6 +96,11 @@ static int dispatch_cmd(int connfd, char *cmd, char *arg) {
         return 0;
     }
 
+    if (strcmp(cmd, "SITE") == 0) {
+        exec_site(connfd, arg);
+        return 0;
+    }
+
     if (strcmp(cmd, "NOOP") == 0) {
         send_reply(connfd, 200, "NOOP ok.");
         return 0;
@@ -287,7 +292,7 @@ static int run_line(int connfd, char *line, size_t len, int *auth_done) {
     }
     // Checking a password may take seconds that are not the client's fault. Only that
     // is added to the deadline, and AUTH_MAX_FAILS limits how often it can happen.
-    checks_password = strcmp(cmd, "PASS") == 0 && g_session.client_user[0] != '\0';
+    checks_password = (strcmp(cmd, "PASS") == 0 || strcmp(cmd, "SITE") == 0) && g_session.client_user[0] != '\0';
     start = monotonic_ms();
     rc = handle_auth_cmd(connfd, cmd, arg);
     if (checks_password) {

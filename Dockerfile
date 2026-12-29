@@ -15,9 +15,11 @@ WORKDIR /etc/myftp
 COPY --from=build /src/srv /src/cli /usr/local/bin/
 COPY passwd access.txt motd ./
 # /data is the read-only template that every session sandbox starts from.
-RUN mkdir -p /data /sessions /var/log/myftp \
+# /var/lib/myftp is for the accounts file, if MYFTP_ACCOUNTS is set.
+RUN mkdir -p /data /sessions /var/log/myftp /var/lib/myftp \
     && echo "Hello from myftp" > /data/hello.txt \
-    && chown ftp:ftp /sessions /var/log/myftp
+    && chown ftp:ftp /sessions /var/log/myftp /var/lib/myftp \
+    && chmod 0700 /var/lib/myftp
 ENV MYFTP_ROOT=/data MYFTP_SANDBOX=/sessions MYFTP_LOG=/var/log/myftp/logfile \
     MYFTP_PASV_MIN=30000 MYFTP_PASV_MAX=30019
 USER ftp

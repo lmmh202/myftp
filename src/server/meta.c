@@ -45,7 +45,8 @@ int exec_feat(int connfd) {
 
     snprintf(feat, sizeof(feat),
              "211-Features:\r\n%s EPRT\r\n EPSV\r\n PASV\r\n MDTM\r\n REST STREAM\r\n"
-             " SIZE\r\n211 End\r\n", tls_ready() ? " AUTH TLS\r\n PBSZ\r\n PROT\r\n" : "");
+             " SIZE\r\n%s211 End\r\n", tls_ready() ? " AUTH TLS\r\n PBSZ\r\n PROT\r\n" : "",
+             accounts_ready() ? " SITE REGISTER\r\n SITE WHO\r\n" : "");
     return net_write_full(connfd, feat, strlen(feat));
 }
 
