@@ -1217,6 +1217,7 @@ class LimitTests(FtpTestCase):
     def test_login_deadline_holds_for_a_busy_client(self):
         self.restart(MYFTP_LOGIN_TIMEOUT="1")
         sock, _ = self.greeting()
+        sock.settimeout(15)
         start = time.monotonic()
 
         def flood():
@@ -1226,17 +1227,25 @@ class LimitTests(FtpTestCase):
             except OSError:
                 pass  # the server closed the connection
 
-        sender = threading.Thread(target=flood)
-        sender.start()
-        replies = 0
-        try:
-            while chunk := sock.recv(65536):
-                replies += chunk.count(b"331 ")
-        except ConnectionError:
-            pass  # closed with input of ours unread
+        replies = []
+
+        def read():
+            try:
+                while chunk := sock.recv(65536):
+                    replies.append(chunk.count(b"331 "))
+            except ConnectionError:
+                pass  # closed with input of ours unread
+
+        threads = [threading.Thread(target=f) for f in (flood, read)]
+        for t in threads:
+            t.start()
+        # Time the session itself: macOS sometimes tells the client only 5 seconds after the server has closed.
+        while child_pids(self.proc.pid) and time.monotonic() - start < 10:
+            time.sleep(0.05)
         self.assertLess(time.monotonic() - start, 3)
-        self.assertGreater(replies, 20)
-        sender.join()
+        for t in threads:
+            t.join()
+        self.assertGreater(sum(replies), 20)
 
     def test_login_deadline_holds_for_a_client_that_never_reads(self):
         self.restart(MYFTP_LOGIN_TIMEOUT="1")
