@@ -1,7 +1,7 @@
 {
   "name": "@lmmh202/ftp",
   "version": "0.0.0",
-  "description": "Interactive client for the myftp demo server, a C FTP server. Run: npx @lmmh202/ftp",
+  "description": "Interactive client for the public myftp server, an FTP server written in C. Sign up, see who is online and transfer files. Run: npx @lmmh202/ftp",
   "bin": {
     "lmmh202-ftp": "bin/lmmh202-ftp.js"
   },

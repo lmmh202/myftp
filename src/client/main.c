@@ -110,11 +110,78 @@ static int wait_for_input(void) {
     }
 }
 
+/**
+ * Connect to the server, read its greeting and start TLS if it is wanted.
+ * Returns -1 after reporting the reason.
+ */
+static int open_session(const char *host, const char *port, int use_tls) {
+    struct sigaction sa;
+    char msg[BUF_SIZE];
+
+    if ((g_sockfd = connect_to(host, port)) < 0) {
+        return -1;
+    }
+
+    // Only now: before there is a session to end, Ctrl-C can simply kill the client,
+    // which also works while getaddrinfo waits for a name server.
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_sigint;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGINT, &sa, NULL) < 0) {
+        write_error("sigaction() error\n");
+        close_control_conn();
+        return -1;
+    }
+    net_set_interrupt(&g_sigint);
+
+    snprintf(msg, sizeof(msg), "Connected to %s.\n", host);
+    write_str(msg);
+    if (read_reply_code() != 220) {
+        close_control_conn();
+        return -1;
+    }
+
+    if (!use_tls) {
+        write_error("Not encrypted: passwords and files are sent in clear. Use -t for TLS.\n");
+    } else if (secure_control_conn(host) < 0) {
+        close_control_conn();
+        return -1;
+    } else {
+        write_str("Encrypted with TLS, and the server's certificate is valid.\n");
+    }
+    return 0;
+}
+
+/**
+ * With -m: ask how to log in and do so, on a new connection each time, until it
+ * works. user and pass are the demo account from -u, or NULL. Returns 0, or -1
+ * after reporting the reason.
+ */
+static int login_with_menu(const char *host, const char *port, const char *user, const char *pass) {
+    struct login l = { 0 };
+    int result = -1;
+
+    while (result < 0 && ask_login(&l, user != NULL) == 0 && open_session(host, port, 1) == 0) {
+        if (l.choice == CHOICE_SIGN_UP) {
+            result = ftp_register(l.name, l.pass);
+        } else {
+            result = l.choice == CHOICE_DEMO ? ftp_login(user, pass) : ftp_login(l.name, l.pass);
+        }
+        if (result < 0) {
+            close_control_conn();
+            if (g_sigint) {
+                break;
+            }
+            signal(SIGINT, SIG_DFL); // there is no session again
+        }
+    }
+    free(l.name);
+    free(l.pass);
+    return result;
+}
+
 /** Connect to the server, log in, and run the interactive command loop. */
 int main(int argc, char **argv) {
-    struct sigaction sa;
-    char line_buf[BUF_SIZE];
-    char conn_msg[BUF_SIZE];
     static char *input;              // command line, grown by getline and kept until exit
     static size_t input_cap;
     char *tokv[MAX_TOKENS];          // tokenize_line output, pointing into input
@@ -122,15 +189,16 @@ int main(int argc, char **argv) {
     char *pass = NULL;
     const char *ca_file = NULL;      // from -C
     int use_tls = 0;
+    int use_menu = 0;
     const char *port;
     int uargc;
     int rc;
-    int code;
     int opt;
 
-    while ((opt = getopt(argc, argv, "tC:u:")) != -1) {
-        if (opt == 't' || opt == 'C') {
-            use_tls = 1;
+    while ((opt = getopt(argc, argv, "tmC:u:")) != -1) {
+        if (opt == 't' || opt == 'm' || opt == 'C') {
+            use_tls = 1;             // -m too: a new password must never be sent in clear
+            use_menu |= opt == 'm';
             if (opt == 'C') {
                 ca_file = optarg;
             }
@@ -146,7 +214,7 @@ int main(int argc, char **argv) {
         }
     }
     if (argc - optind < 1 || argc - optind > 2) {
-        write_error("Usage: cli [-t] [-C cafile] [-u user[:password]] <host> [port]\n");
+        write_error("Usage: cli [-t] [-m] [-C cafile] [-u user[:password]] <host> [port]\n");
         return 1;
     }
     port = (argc - optind == 2) ? argv[optind + 1] : "21";
@@ -158,44 +226,14 @@ int main(int argc, char **argv) {
     if (use_tls && prepare_tls(ca_file) < 0) {
         return 1;
     }
-    if ((g_sockfd = connect_to(argv[optind], port)) < 0) {
+    if (use_menu) {
+        if (login_with_menu(argv[optind], port, user, pass) < 0) {
+            return 1;
+        }
+        show_online();
+    } else if (open_session(argv[optind], port, use_tls) < 0) {
         return 1;
-    }
-
-    // Only now: before there is a session to end, Ctrl-C can simply kill the client,
-    // which also works while getaddrinfo waits for a name server.
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = on_sigint;
-    sigemptyset(&sa.sa_mask);
-    if (sigaction(SIGINT, &sa, NULL) < 0) {
-        write_error("sigaction() error\n");
-        return 1;
-    }
-    net_set_interrupt(&g_sigint);
-
-    snprintf(conn_msg, sizeof(conn_msg), "Connected to %s.\n", argv[optind]);
-    write_str(conn_msg);
-
-    if (read_reply(g_sockfd, line_buf, sizeof(line_buf)) < 0) {
-        close_control_conn();
-        return 1;
-    }
-    print_reply_line(line_buf);
-    code = get_reply_code(line_buf);
-    if (code != 220) {
-        close_control_conn();
-        return 1;
-    }
-
-    if (!use_tls) {
-        write_error("Not encrypted: passwords and files are sent in clear. Use -t for TLS.\n");
-    } else if (secure_control_conn(argv[optind]) < 0) {
-        close_control_conn();
-        return 1;
-    } else {
-        write_str("Encrypted with TLS, and the server's certificate is valid.\n");
-    }
-    if (ftp_login(user, pass) < 0) {
+    } else if (ftp_login(user, pass) < 0) {
         close_control_conn();
         return 1;
     }

@@ -21,7 +21,24 @@ C와 POSIX 소켓 API로 작성한 FTP 서버와 클라이언트입니다. 기�
 설치 없이 실서버 데모에 접속해 세션을 유지할 수 있습니다 (Node.js 18 이상, macOS, Linux).
 
 ```sh
-npx @lmmh202/ftp      # TLS로 접속해 데모 계정으로 자동 로그인, 세션 링크 출력
+npx @lmmh202/ftp      # TLS로 접속하며 로그인, 가입, 데모 중에서 고름
+```
+
+```text
+1) Log in   2) Sign up   3) Try the demo
+Choose: 2
+New name (3-20 of a-z, 0-9, _ and -): jisoo
+...
+230 User jisoo logged in.
+SITE WHO
+Online now (3): jisoo 0s, minhyeong 4m, demo 12m
+ftp> who              # 지금 접속 중인 사용자를 다시 확인
+```
+
+가입한 계정으로는 curl로도 접속할 수 있습니다. 비밀번호를 명령에 적지 않으면 curl이 물어봅니다. 터미널이 아닌 곳(스크립트, 파이프)에서 인자 없이 실행하면 전처럼 데모 계정으로 로그인합니다.
+
+```sh
+curl --ssl-reqd -u jisoo ftp://ftp.hyeong.space:2121/
 ```
 
 직접 빌드해 실행할 수도 있습니다.
@@ -50,6 +67,8 @@ MYFTP_TLS_CERT=/tmp/ftp.crt MYFTP_TLS_KEY=/tmp/ftp.key ./srv 2121
 ./cli -C /tmp/ftp.crt -u demo:demo123 localhost 2121
 curl --ssl-reqd --cacert /tmp/ftp.crt -u demo:demo123 ftp://localhost:2121/
 ```
+
+`cli -m`은 접속하기 전에 로그인, 가입, 데모(`-u`로 계정을 지정했을 때) 중 하나를 고르게 하고, 거절되면 메뉴로 돌아갑니다. 가입 비밀번호가 평문으로 나가지 않도록 `-t`를 포함합니다.
 
 클라이언트의 `-t`는 TLS를 요구합니다. 서버가 TLS를 지원하지 않거나 인증서를 믿을 수 없거나 인증서의 이름이 입력한 주소와 다르면, 이름과 비밀번호를 보내기 전에 끝나고 평문으로 되돌아가지 않습니다. `-C <파일>`은 자체 서명 인증서처럼 추가로 믿을 인증서를 지정하며 `-t`를 포함합니다. 시스템의 인증서 목록 대신 다른 목록을 쓰려면 `SSL_CERT_FILE`로 지정합니다. `-t` 없이 접속하면 암호화되지 않는다는 안내가 나옵니다.
 
@@ -181,7 +200,7 @@ Python 표준 라이브러리만 쓰는 작은 웹 서비스가 세션 폴더를
 
 ### npm 배포 (`npm/`)
 
-자체 C 클라이언트를 플랫폼별로 미리 컴파일해 npm에 올립니다. `@lmmh202/ftp`는 실행 시 맞는 바이너리를 고르는 작은 JS 래퍼이고, 바이너리는 `optionalDependencies`인 `@lmmh202/ftp-darwin`(arm64·x64 유니버설), `@lmmh202/ftp-linux-x64`, `@lmmh202/ftp-linux-arm64`(musl 정적 링크)에 들어 있습니다. 모두 OpenSSL을 정적으로 포함하므로 따로 설치할 것이 없습니다. macOS용은 버전과 SHA-256을 고정한 OpenSSL 소스를 `npm/.cache`에 받아 빌드하고, Linux용은 Alpine 패키지를 씁니다. `v*` 태그를 푸시하면 `.github/workflows/release.yml`이 빌드하고 게시합니다 (저장소 시크릿 `NPM_TOKEN` 필요). 인자 없이 실행하면 데모에 TLS로만 접속하므로, 태그를 푸시하기 전에 데모 서버가 TLS를 지원해야 합니다.
+자체 C 클라이언트를 플랫폼별로 미리 컴파일해 npm에 올립니다. `@lmmh202/ftp`는 실행 시 맞는 바이너리를 고르는 작은 JS 래퍼이고, 바이너리는 `optionalDependencies`인 `@lmmh202/ftp-darwin`(arm64·x64 유니버설), `@lmmh202/ftp-linux-x64`, `@lmmh202/ftp-linux-arm64`(musl 정적 링크)에 들어 있습니다. 모두 OpenSSL을 정적으로 포함하므로 따로 설치할 것이 없습니다. macOS용은 버전과 SHA-256을 고정한 OpenSSL 소스를 `npm/.cache`에 받아 빌드하고, Linux용은 Alpine 패키지를 씁니다. `v*` 태그를 푸시하면 `.github/workflows/release.yml`이 빌드하고 게시합니다 (저장소 시크릿 `NPM_TOKEN` 필요). 인자 없이 실행하면 데모 서버에 TLS로 접속해 가입 메뉴를 보여 주므로, 태그를 푸시하기 전에 데모 서버가 TLS와 `MYFTP_ACCOUNTS`를 지원해야 합니다.
 
 ```sh
 npm/build-client.sh darwin|linux-x64|linux-arm64   # 로컬에서 바이너리 빌드
@@ -195,7 +214,7 @@ make test          # TLS 테스트는 건너뜀
 make test TLS=1    # TLS 테스트까지 실행 (openssl 명령 필요)
 ```
 
-실제 서버를 띄워 `ftplib`, `curl`, 자체 클라이언트로 검증하는 종단 간 테스트를 중심으로 테스트 294개가 있습니다. 바이트 단위 무결성, 네 가지 데이터 채널 방식(`PORT`, `EPRT`, `PASV`, `EPSV`)과 IPv4·IPv6, 이어받기 경계값, 공백과 특수 문자가 든 이름, 동시 접속, 전송 중단, TLS 인증서 확인과 잘린 전송 감지, 루트 밖 경로 차단, FTP bounce 차단, Landlock 제한, 세션 격리와 용량 제한, 접속 수와 시간 제한, 비밀번호 해시, 계정 가입과 접속자 목록, 세션 웹 뷰의 경로 차단과 보안 헤더를 확인합니다. 운영체제나 빌드에 없는 기능의 테스트는 건너뜁니다.
+실제 서버를 띄워 `ftplib`, `curl`, 자체 클라이언트로 검증하는 종단 간 테스트를 중심으로 테스트 304개가 있습니다. 바이트 단위 무결성, 네 가지 데이터 채널 방식(`PORT`, `EPRT`, `PASV`, `EPSV`)과 IPv4·IPv6, 이어받기 경계값, 공백과 특수 문자가 든 이름, 동시 접속, 전송 중단, TLS 인증서 확인과 잘린 전송 감지, 루트 밖 경로 차단, FTP bounce 차단, Landlock 제한, 세션 격리와 용량 제한, 접속 수와 시간 제한, 비밀번호 해시, 계정 가입과 접속자 목록, 세션 웹 뷰의 경로 차단과 보안 헤더를 확인합니다. 운영체제나 빌드에 없는 기능의 테스트는 건너뜁니다.
 
 ## 프로토콜 특성
 

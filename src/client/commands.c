@@ -303,6 +303,15 @@ int handle_passive(int argc, char **argv) {
     return 0;
 }
 
+/** Show who is logged in to the server. */
+static int handle_who(int argc) {
+    if (argc > 1) {
+        write_error("Error: argument is not required\n");
+        return 1;
+    }
+    return show_online();
+}
+
 /** Send QUIT and leave reading the final reply to the caller. */
 int handle_quit(int argc, char **argv) {
     if (argc > 1) {
@@ -413,6 +422,8 @@ int dispatch_user_cmd(int uargc, char **uargv) {
         return handle_file_query(uargc, uargv, "MDTM");
     } else if (strcmp(cmd, "passive") == 0) {
         return handle_passive(uargc, uargv);
+    } else if (strcmp(cmd, "who") == 0) {
+        return handle_who(uargc);
     } else if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0) {
         write_str("ls [-a|-l|-al] [path]   list names        dir [path]          long listing\n"
                   "cd <dir>, pwd           change, show dir  mkdir/rmdir <dir>   make, remove dirs\n"
@@ -420,7 +431,7 @@ int dispatch_user_cmd(int uargc, char **uargv) {
                   "reget, reput <file>     resume transfer   delete <file>       remove files\n"
                   "rename <from> <to>      rename            size, modtime <f>   file info\n"
                   "bin, ascii, type        transfer mode     passive [on|off]    data channel\n"
-                  "quit                    disconnect\n"
+                  "who                     who is online     quit                disconnect\n"
                   "Names with spaces: \"my file.txt\" or my\\ file.txt; inside quotes write \\\" and \\\\.\n");
         return 0;
     } else if (strcmp(cmd, "quit") == 0) {

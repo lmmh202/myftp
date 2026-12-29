@@ -2,6 +2,10 @@
 
 #include "control.h"
 
+#include <termios.h>
+
+static struct termios s_saved_tty;   // terminal modes to restore after a password prompt
+
 /** Write a message to stderr. */
 void write_error(const char *msg) {
     if (write(STDERR_FILENO, msg, strlen(msg)) < 0) {
@@ -54,4 +58,48 @@ int read_input(char **line, size_t *cap) {
     }
     strip_newline(*line);
     return 1;
+}
+
+/** Turn echo back on, then let the signal end the client as usual. */
+static void password_signal_handler(int signo) {
+    tcsetattr(STDIN_FILENO, TCSANOW, &s_saved_tty);
+    signal(signo, SIG_DFL);
+    raise(signo);                    // delivered when this handler returns
+}
+
+/** Like read_input after a prompt, but a terminal does not show what is typed. */
+int read_password(const char *prompt, char **line, size_t *cap) {
+    static const int signals[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT };
+    const int count = (int)(sizeof(signals) / sizeof(signals[0]));
+    struct sigaction sa;
+    struct sigaction old[sizeof(signals) / sizeof(signals[0])];
+    struct termios quiet;
+    int is_tty = tcgetattr(STDIN_FILENO, &s_saved_tty) == 0;
+    int i;
+    int rc;
+
+    if (is_tty) {
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = password_signal_handler;
+        sigemptyset(&sa.sa_mask);
+        for (i = 0; i < count; i++) {
+            sigaction(signals[i], NULL, &old[i]);
+            if (old[i].sa_handler == SIG_DFL) { // not on_sigint, which only ends the read
+                sigaction(signals[i], &sa, NULL);
+            }
+        }
+        quiet = s_saved_tty;
+        quiet.c_lflag &= ~(tcflag_t)ECHO;
+        quiet.c_lflag |= ECHONL;
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet);
+    }
+    write_str(prompt);
+    rc = read_input(line, cap);
+    if (is_tty) {
+        tcsetattr(STDIN_FILENO, TCSANOW, &s_saved_tty);
+        for (i = 0; i < count; i++) {
+            sigaction(signals[i], &old[i], NULL);
+        }
+    }
+    return rc;
 }

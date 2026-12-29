@@ -2,8 +2,8 @@ name: release
 
 # Publishes the C client to npm as @lmmh202/ftp when a version tag is pushed:
 #   git tag v0.1.0 && git push origin v0.1.0
-# The published client logs in to the demo with TLS only, so the demo server must already support
-# TLS before a tag is pushed.
+# The published client connects to the public server with TLS only and offers to register an account,
+# so that server must already support both before a tag is pushed.
 # Each platform package carries one prebuilt binary; @lmmh202/ftp picks the right one at run time.
 on:
   push:

@@ -29,7 +29,7 @@ static int start_tls(int fd, const char *what) {
  */
 int prepare_tls(const char *ca_file) {
     if (!tls_built()) {
-        write_error("Error: this client was built without TLS, so -t and -C cannot be used (make TLS=1)\n");
+        write_error("Error: this client was built without TLS, so -t, -m and -C cannot be used (make TLS=1)\n");
         return -1;
     }
     if (tls_load_client(ca_file) < 0) {
