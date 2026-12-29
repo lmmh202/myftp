@@ -109,6 +109,19 @@ def child_pids(pid):
     return children
 
 
+def run_refused(command, **kwargs):
+    """Run a server that must refuse to start, on a free port added to the command.
+
+    Some settings are checked only after bind(), and free_port() can race with other
+    sockets, so retry if bind() fails first.
+    """
+    for _ in range(5):
+        done = subprocess.run([*command, str(free_port())], capture_output=True, text=True, timeout=10, **kwargs)
+        if "bind() error" not in done.stderr:
+            break
+    return done
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -905,9 +918,9 @@ class SandboxTests(FtpTestCase):
         self.proc.wait()
         env = dict(os.environ, MYFTP_ROOT=self.data,
                    MYFTP_SANDBOX=os.path.join(self.data, "sessions"))
-        proc = subprocess.run([SRV, str(free_port())], cwd=self.conf, env=env,
-                              capture_output=True, timeout=5)
-        self.assertNotEqual(proc.returncode, 0)
+        done = run_refused([SRV], cwd=self.conf, env=env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("MYFTP_SANDBOX error", done.stderr)
 
     def test_relative_paths_work(self):
         self.proc.terminate()
@@ -1502,10 +1515,8 @@ class ConfinementTests(FtpTestCase):
 
     def refusal(self, *wrapper, **env):
         """Start a server that must refuse to run; return what it prints."""
-        done = subprocess.run(
-            [*wrapper, SRV, str(free_port())], cwd=self.conf, capture_output=True, text=True,
-            timeout=10, env=dict(os.environ, MYFTP_ROOT=self.data,
-                                 MYFTP_LOG=os.path.join(self.tmp, "refused"), **env))
+        done = run_refused([*wrapper, SRV], cwd=self.conf, env=dict(
+            os.environ, MYFTP_ROOT=self.data, MYFTP_LOG=os.path.join(self.tmp, "refused"), **env))
         self.assertEqual(done.returncode, 1, done.stderr)
         return done.stderr
 

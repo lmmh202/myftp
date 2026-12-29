@@ -1,14 +1,21 @@
 # @lmmh202/ftp
 
-Interactive client for **myftp**, an FTP server written in C with POSIX sockets. Running it logs in to the public demo and keeps the session open, so you can upload, download and watch your files live in the browser.
+Interactive client for **myftp**, an FTP server written in C with POSIX sockets. Running it connects to the public server, where you can sign up or try the demo account, see who else is online, upload, download and watch your files live in the browser.
 
 ```sh
 npx @lmmh202/ftp
 ```
 
 ```text
+1) Log in   2) Sign up   3) Try the demo
+Choose: 2
+New name (3-20 of a-z, 0-9, _ and -): jisoo
+...
 230-Watch your files live: https://ftp.hyeong.space/s/<your session token>
-230 User demo logged in.
+230 User jisoo logged in.
+SITE WHO
+Online now (3): jisoo 0s, minhyeong 4m, demo 12m
+ftp> who
 ftp> put notes.txt
 ftp> mkdir photos
 ftp> ls
@@ -23,15 +30,20 @@ ftp> rename my\ file.txt "new name.txt"
 ftp> delete ./-old.txt
 ```
 
-Open the link from the `230-` line to see each change within two seconds. Every login gets its own sandbox (10MB, 100 entries) that nobody else can see, deleted 10 minutes after you quit. The demo connection is encrypted with TLS, but the demo account is public, so do not upload anything private.
+Open the link from the `230-` line to see each change within two seconds. Every login gets its own sandbox (10MB, 100 entries), deleted 10 minutes after you quit, also when you use an account of your own. The connection is encrypted with TLS, but this is a demo server, so do not upload anything private.
+
+- Your name and online time are visible to everyone who is logged in. Your files and address are not.
+- Use a password that you use nowhere else. Only a hash of it is stored, and a lost one cannot be recovered.
+- When the input is not a terminal, as in a script, the client logs in to the demo account without asking.
 
 To connect elsewhere, pass the client's own arguments:
 
 ```sh
-npx @lmmh202/ftp [-t] [-C cafile] [-u user[:password]] <host> [port]
+npx @lmmh202/ftp [-t] [-m] [-C cafile] [-u user[:password]] <host> [port]
 ```
 
 - `-t` requires TLS (explicit FTPS, `AUTH TLS`) on every connection. If the server does not offer it, or its certificate is not trusted or not issued for `<host>`, the client exits before sending a name or password. It never falls back to plain text. Without `-t` nothing is encrypted, and the client says so.
+- `-m` asks whether to log in or sign up before it connects, and implies `-t`. Signing up works only on a myftp server that allows it.
 - `-C cafile` also trusts the certificates in a PEM file, such as that of a self-signed server, and implies `-t`.
 
 Trusted certificates come from the system. If none are found, or to use another list, set `SSL_CERT_FILE`.

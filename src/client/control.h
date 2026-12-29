@@ -46,6 +46,19 @@
 #define XFER_NET 3                   // the data connection broke
 #define XFER_LOCAL 4                 // the local file or terminal failed
 
+// what the user chose in the start menu, as typed
+#define CHOICE_LOG_IN '1'
+#define CHOICE_SIGN_UP '2'
+#define CHOICE_DEMO '3'
+
+struct login {
+    char choice;
+    char *name;                      // both buffers are grown by getline
+    size_t name_cap;
+    char *pass;
+    size_t pass_cap;
+};
+
 extern int g_sockfd;
 extern char g_transfer_type;
 extern int g_passive;
@@ -59,6 +72,7 @@ void cleanup_send_quit(void);
 
 // control.c
 int read_line(int fd, char *buf, size_t cap);
+int read_reply_rest(int fd, char *buf, size_t cap);
 int read_reply(int fd, char *buf, size_t cap);
 int get_reply_code(const char *line);
 void print_reply_line(const char *line);
@@ -67,6 +81,11 @@ int format_ftp_line(char *out, size_t cap, const char *verb, const char *arg);
 int start_ftp_line(const char *line);
 int send_ftp_line(const char *line);
 int ftp_login(const char *user, const char *pass);
+
+// accounts.c
+int ask_login(struct login *l, int has_demo);
+int ftp_register(const char *name, const char *pass);
+int show_online(void);
 
 // datachan.c
 unsigned short pick_data_port(int listenfd, struct sockaddr_storage *addr);
@@ -117,5 +136,6 @@ void write_errno(const char *msg);
 void write_str(const char *msg);
 void strip_newline(char *s);
 int read_input(char **line, size_t *cap);
+int read_password(const char *prompt, char **line, size_t *cap);
 
 #endif // MYFTP_CONTROL_H

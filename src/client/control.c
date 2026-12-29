@@ -46,12 +46,13 @@ int read_line(int fd, char *buf, size_t cap) {
 }
 
 /**
- * Read one complete reply. A multi-line reply ("123-" ... "123 ") has its
- * earlier lines printed here; buf receives the final line, which holds the code.
+ * Read what is left of a reply whose first line is in buf. A multi-line reply
+ * ("123-" ... "123 ") has its earlier lines printed here; buf receives the
+ * final line, which holds the code. Returns its length or -1.
  */
-int read_reply(int fd, char *buf, size_t cap) {
+int read_reply_rest(int fd, char *buf, size_t cap) {
     char code[4];
-    int n = read_line(fd, buf, cap);
+    int n = (int)strlen(buf);
 
     if (n < 4 || buf[3] != '-') {
         return n;
@@ -67,6 +68,11 @@ int read_reply(int fd, char *buf, size_t cap) {
             return n;
         }
     }
+}
+
+/** Read one complete reply; buf receives its final line. Returns the length of that line or -1. */
+int read_reply(int fd, char *buf, size_t cap) {
+    return read_line(fd, buf, cap) < 0 ? -1 : read_reply_rest(fd, buf, cap);
 }
 
 /** Parse the three-digit code at the start of a reply line. */
@@ -175,8 +181,7 @@ int ftp_login(const char *user, const char *pass) {
 
         arg = pass;
         if (pass == NULL) {
-            write_str("Password: ");
-            if ((rc = read_input(&input, &input_cap)) < 0) {
+            if ((rc = read_password("Password: ", &input, &input_cap)) < 0) {
                 break;
             }
             arg = (rc == 0) ? NULL : input;

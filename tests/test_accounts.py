@@ -1,19 +1,24 @@
 """Tests for registered accounts and SITE WHO. All but a few need a TLS build, as registration does."""
 import ftplib
+import fcntl
 import glob
 import hashlib
 import os
+import pty
 import re
+import select
 import shutil
 import signal
 import subprocess
 import sys
+import termios
 import threading
 import time
 import unittest
 
-from test_ftp import HOST, HOST6, HAS_IPV6, PASSWORD, ROOT, SRV, USER, FtpTestCase, RawSession, child_pids, free_port, passwd_entry
-from test_tls import TlsTestCase
+from test_ftp import (CLI, HOST, HOST6, HAS_IPV6, PASSWORD, ROOT, SRV, USER, FtpTestCase, RawSession,
+                      ScriptedClientCase, ScriptedServer, child_pids, free_port, passwd_entry)
+from test_tls import TlsTestCase, built_with_tls
 
 SECRET = "correct horse"
 
@@ -299,6 +304,197 @@ class AccountStartTests(AccountCase):
         self.assertEqual(self.accounts().count("\n"), 1)
         self.assertEqual(self.register("second")[1][:3], "230")
         self.assertEqual(self.sign_in("first")[1][:3], "230")
+
+
+class Terminal:
+    """A program on a pseudo-terminal of its own, below a shell that survives its signals."""
+
+    def __init__(self, *args, env=None):
+        self.master, slave = pty.openpty()
+        self.proc = subprocess.Popen(
+            ["sh", "-c", 'trap : INT; "$@"; echo "exit-status $?"; stty -a', "sh", *args], env=env,
+            stdin=slave, stdout=slave, stderr=slave,
+            preexec_fn=lambda: (signal.signal(signal.SIGINT, signal.SIG_DFL), os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
+        os.close(slave)
+        self.shown = ""
+
+    def read(self):
+        """Add what the terminal shows next; False at its end or after 30 s of silence."""
+        try:
+            data = os.read(self.master, 4096) if select.select([self.master], [], [], 30)[0] else b""
+        except OSError:  # how Linux reports the end
+            data = b""
+        self.shown += data.decode("utf-8", "replace")
+        return bool(data)
+
+    def answer(self, prompt, keys):
+        """Wait until the text after the last answer ends with a prompt, then type."""
+        while not self.shown.endswith(prompt):
+            if not self.read():
+                raise AssertionError(f"no {prompt!r} in {self.shown!r}")
+        os.write(self.master, keys.encode())
+        self.shown += "\0"  # so that the same prompt is waited for again
+
+    def finish(self):
+        """Return the exit status and whether echo is on afterwards."""
+        while self.read():
+            pass
+        status, _, modes = self.shown.rpartition("exit-status ")[2].partition("\r\n")
+        return int(status), "echo" in modes.split()
+
+    def close(self):
+        self.proc.kill()
+        self.proc.wait()
+        os.close(self.master)
+
+
+class ClientAccountTests(AccountCase):
+    """The start menu and the who command of the bundled client."""
+
+    def run_cli(self, *lines, args=("-m", "-u", f"{USER}:{PASSWORD}")):
+        done = subprocess.run([CLI, "-C", self.cert, *args, HOST, str(self.port)], input="\n".join([*lines, ""]),
+                              capture_output=True, text=True, timeout=40)
+        self.returncode = done.returncode
+        out = done.stdout + done.stderr
+        self.assertNotIn("Sanitizer", out)
+        self.assertNotIn(SECRET, out)
+        self.assertNotIn(PASSWORD, out)
+        return out
+
+    def test_sign_up_then_log_in(self):
+        out = self.run_cli("2", "member", SECRET, SECRET, "pwd", "quit")
+        self.assertEqual(self.returncode, 0, out)
+        self.assertRegex(out, r"230 User member logged in\.\nSITE WHO\nOnline now \(1\): member \ds\n")
+        self.assertIn("SITE REGISTER ********\n", out)
+        self.assertIn('257 "/"', out)
+        out = self.run_cli("1", "member", SECRET, "quit")
+        self.assertEqual(self.returncode, 0, out)
+        self.assertIn("230 User member logged in.", out)
+
+    def test_demo(self):
+        out = self.run_cli("3", "quit")
+        self.assertEqual(self.returncode, 0, out)
+        self.assertIn(f"230 User {USER} logged in.", out)
+        out = self.run_cli("3", args=("-m",))  # there is no demo account without -u
+        self.assertEqual(self.returncode, 1)
+        self.assertIn("Type 1 or 2.\n", out)
+        self.assertNotIn("Connected", out)
+
+    def test_refusals_lead_back_to_the_menu(self):
+        self.accounts(account("taken"))
+        out = self.run_cli("2", "taken", "x" * 8, "x" * 8, "1", "taken", "wrong", "1", "taken", SECRET, "quit")
+        self.assertEqual(self.returncode, 0, out)
+        steps = ["550 That name is taken.", "3) Try the demo", "430 Invalid username or password",
+                 "3) Try the demo", "230 User taken logged in."]
+        for step in steps:
+            self.assertIn(step, out)
+            out = out.partition(step)[2]
+
+    def test_unusable_input_is_asked_for_again_without_connecting(self):
+        out = self.run_cli("", "4", "11", "2", "ab", "Upper", "x" * 21, "fine", "short", SECRET, "different", SECRET)
+        self.assertEqual(self.returncode, 1)
+        self.assertEqual([out.count(s) for s in ("Type 1, 2 or 3.", "cannot be used", "too short", "not the same")],
+                         [3, 3, 1, 1])
+        self.assertNotIn("Connected", out)
+        self.assertEqual(self.accounts(), "")
+
+    def test_who_command(self):
+        other = self.connect(tls=False)
+        other.login(USER, PASSWORD, secure=False)
+        out = self.run_cli("who", "who x", "quit", args=("-u", f"{USER}:{PASSWORD}"))
+        self.assertEqual(out.count("Online now"), 1)  # not by itself without -m
+        self.assertRegex(out, rf"Online now \(2\): {USER} \ds, {USER} \ds\n")
+        self.assertIn("Error: argument is not required", out)
+
+    def terminal(self, *args, **kwargs):
+        t = Terminal(*args, **kwargs)
+        self.addCleanup(t.close)
+        return t
+
+    def test_passwords_are_not_shown(self):
+        t = self.terminal(CLI, "-C", self.cert, "-m", HOST, str(self.port))
+        t.answer("Choose: ", "2\n")
+        t.answer("and -): ", "member\n")
+        t.answer("characters): ", SECRET + "\n")
+        t.answer("Repeat password: ", SECRET + "\n")
+        t.answer("ftp> ", "quit\n")
+        self.assertEqual(t.finish(), (0, True))
+        self.assertIn("member\r\n", t.shown)
+        self.assertNotIn(SECRET, t.shown)
+
+        t = self.terminal(CLI, "-C", self.cert, HOST, str(self.port))  # nor without the menu
+        t.answer("Name : ", "member\n")
+        t.answer("Password: ", SECRET + "\n")
+        t.answer("ftp> ", "quit\n")
+        self.assertEqual(t.finish(), (0, True))
+        self.assertNotIn(SECRET, t.shown)
+
+    def test_ctrl_c_at_a_password_turns_echo_back_on(self):
+        for connected in False, True:
+            with self.subTest(connected=connected):
+                t = self.terminal(CLI, "-C", self.cert, *(() if connected else ("-m",)), HOST, str(self.port))
+                if connected:
+                    t.answer("Name : ", "member\n")
+                else:
+                    t.answer("Choose: ", "1\n")
+                    t.answer("Name : ", "member\n")
+                t.answer("Password: ", "typ\x03")
+                status, echo = t.finish()
+                self.assertNotEqual(status, 0)
+                self.assertTrue(echo)
+
+    def test_ctrl_z_at_a_password_does_not_stop_the_client(self):
+        self.accounts(account("member"))
+        t = self.terminal(CLI, "-C", self.cert, HOST, str(self.port))
+        t.answer("Name : ", "member\n")
+        # Ctrl-Z and Ctrl-Y (a second stop key on macOS) are ordinary characters, erased again here.
+        t.answer("Password: ", SECRET[:3] + "\x1a\x19\x7f\x7f" + SECRET[3:] + "\n")
+        t.answer("ftp> ", "quit\n")
+        self.assertEqual(t.finish(), (0, True))
+        self.assertIn("230 User member logged in.", t.shown)
+        self.assertNotIn(SECRET[3:], t.shown)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_npm_wrapper_shows_the_menu_only_on_a_terminal(self):
+        scope = os.path.join(self.tmp, "node_modules", "@lmmh202")
+        shutil.copytree(os.path.join(ROOT, "npm", "ftp"), os.path.join(scope, "ftp"))
+        for name in "ftp-darwin", "ftp-linux-x64", "ftp-linux-arm64":
+            os.makedirs(os.path.join(scope, name, "bin"))
+            with open(os.path.join(scope, name, "bin", "myftp"), "w") as f:
+                f.write('#!/bin/sh\necho "args: $*"\n')
+        wrapper = ("node", os.path.join(scope, "ftp", "bin", "lmmh202-ftp.js"))
+        demo = "-u demo:demo123 ftp.hyeong.space 2121"
+        t = self.terminal(*wrapper)
+        self.assertEqual(t.finish()[0], 0)
+        self.assertIn(f"args: -m {demo}\r\n", t.shown)
+        for args, want in ((), f"-t {demo}"), (("-t", "host"), "-t host"):
+            done = subprocess.run([*wrapper, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout), (0, f"args: {want}\n"))
+
+
+class OtherServerTests(ScriptedClientCase):
+    """The bundled client against servers without accounts, or with unusual answers."""
+
+    def test_who(self):
+        for reply, want in (("502 No SITE", "502 No SITE\n"), ("200 Hello", "200 Hello\n"),
+                            ("200-Other\r\n text\r\n200 End", "200-Other\n text\n200 End\n"),
+                            ("200-1 online\r\n odd\r\n200 End.", "Online now (1): odd\n"),
+                            ("200-4 online\r\n a b 59\r\n c 60\r\n d 3600\r\n e 86400\r\n200 End.",
+                             "Online now (4): a b 59s, c 1m, d 1h, e 1d\n")):
+            with self.subTest(reply=reply), ScriptedServer({"SITE": reply}) as server:
+                out = self.run_cli(server, "who", "pwd")
+                self.assertIn("SITE WHO\n" + want + "ftp> PWD\n", out)  # the replies stay in step
+                self.assertEqual(server.after_login(), [b"SITE WHO\r\n", b"PWD\r\n"])
+
+    def test_menu_never_sends_anything_in_clear(self):
+        with ScriptedServer({"AUTH": "502 No TLS"}) as server:
+            out = self.run_cli(server, login=("2", "member", SECRET, SECRET), args=("-m",))
+        self.assertEqual(self.returncode, 1)
+        if built_with_tls():
+            self.assertEqual(server.received, [b"AUTH TLS\r\n"])
+        else:
+            self.assertIn("this client was built without TLS", out)
+            self.assertEqual(server.received, [])
 
 
 class WithoutAccountsTests(FtpTestCase):
