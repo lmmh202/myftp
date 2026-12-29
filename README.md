@@ -72,6 +72,10 @@ npx @lmmh202/ftp                                                         # 한 �
 
 ## 동작 구조
 
+![myftp 아키텍처: 부모 프로세스가 접속마다 세션 프로세스를 fork하고, 세션은 자기 폴더만 읽고 쓰며, 웹 뷰는 같은 볼륨을 읽기 전용으로 보여 줌](docs/architecture.png)
+
+공개 데모의 구성입니다. 다음은 한 세션에서 파일을 이어받을 때 오가는 명령입니다.
+
 ```mermaid
 sequenceDiagram
     participant C as Client
