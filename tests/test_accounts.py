@@ -443,6 +443,17 @@ class ClientAccountTests(AccountCase):
                 self.assertNotEqual(status, 0)
                 self.assertTrue(echo)
 
+    def test_ctrl_z_at_a_password_does_not_stop_the_client(self):
+        self.accounts(account("member"))
+        t = self.terminal(CLI, "-C", self.cert, HOST, str(self.port))
+        t.answer("Name : ", "member\n")
+        # Ctrl-Z and Ctrl-Y (a second stop key on macOS) are ordinary characters, erased again here.
+        t.answer("Password: ", SECRET[:3] + "\x1a\x19\x7f\x7f" + SECRET[3:] + "\n")
+        t.answer("ftp> ", "quit\n")
+        self.assertEqual(t.finish(), (0, True))
+        self.assertIn("230 User member logged in.", t.shown)
+        self.assertNotIn(SECRET[3:], t.shown)
+
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_npm_wrapper_shows_the_menu_only_on_a_terminal(self):
         scope = os.path.join(self.tmp, "node_modules", "@lmmh202")

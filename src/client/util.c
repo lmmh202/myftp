@@ -91,6 +91,10 @@ int read_password(const char *prompt, char **line, size_t *cap) {
         quiet = s_saved_tty;
         quiet.c_lflag &= ~(tcflag_t)ECHO;
         quiet.c_lflag |= ECHONL;
+        quiet.c_cc[VSUSP] = _POSIX_VDISABLE; // after Ctrl-Z and fg, the shell may have turned echo on
+#ifdef VDSUSP
+        quiet.c_cc[VDSUSP] = _POSIX_VDISABLE; // Ctrl-Y on macOS stops the client too
+#endif
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet);
     }
     write_str(prompt);
