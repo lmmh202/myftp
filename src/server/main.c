@@ -446,6 +446,7 @@ int main(int argc, char **argv) {
         close_listeners();
         return 1;
     }
+    publish_online();                // nobody yet, but the web view can tell that from no list
     log_event("Server is started");
 
     while (!s_stop) {
@@ -464,7 +465,7 @@ int main(int argc, char **argv) {
         // One request each, so that no session can keep the others waiting.
         for (i = 0; i < MAX_CLIENTS_CAP; i++) {
             if (s_poll[POLL_COUNT + i].fd >= 0 && s_poll[POLL_COUNT + i].revents != 0 &&
-                answer_session(i, s_poll[POLL_COUNT + i].fd, &s_children[i].peer) < 0) {
+                answer_session(i, s_poll[POLL_COUNT + i].fd, &s_children[i].peer, s_children[i].sandbox) < 0) {
                 close_channel(i);
             }
         }

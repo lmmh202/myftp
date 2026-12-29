@@ -11,11 +11,16 @@
 <body>
 <main>
   <header class="row">
-    <h1><a href="/">myftp</a> <span class="muted">세션</span></h1>
+    <h1><a href="/">myftp</a> <span class="muted" id="owner">세션</span></h1>
     <span id="status" class="pill">연결 중…</span>
   </header>
 
   <p class="muted" id="hint">FTP로 파일을 올리거나 지우면 2초 안에 여기에 반영됩니다. 접속을 끊은 뒤 10분이 지나면 이 공간은 삭제됩니다.</p>
+
+  <section id="online" hidden>
+    <h2>지금 접속 중 <span class="muted" id="online-count"></span></h2>
+    <ul class="people" id="people"></ul>
+  </section>
 
   <section class="usage" aria-label="사용량">
     <div class="bar"><div id="bar-fill"></div></div>

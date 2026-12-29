@@ -4,6 +4,9 @@ The FTP server names each sandbox session-<token> and tells the client the
 link /s/<token> at login. Knowing the token is the only way to see a sandbox,
 so this server never lists sandboxes, never logs tokens and never renders
 uploaded content as anything but plain text or an attachment.
+
+If the FTP server has accounts, it also writes who is online. Everyone may see
+how many there are, but names go only to the holder of a live session's link.
 """
 import json
 import os
@@ -12,6 +15,7 @@ import signal
 import socketserver
 import stat
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
@@ -71,6 +75,45 @@ def content_disposition(name):
     return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
 
 
+def read_logins(path):
+    """Return the (login time, name) pairs that the FTP server wrote, or None if there is no such file."""
+    try:
+        with open(path, "rb") as f:
+            lines = f.read().decode("utf-8", "replace").split("\n")
+        return [(int(since), name) for since, _, name in (line.partition(" ") for line in lines if line)]
+    except (OSError, ValueError):
+        return None
+
+
+def read_online():
+    return read_logins(os.path.join(SESSIONS, "session-online"))
+
+
+def online_badge():
+    """Return the HTML that says how many sessions are logged in, or "" if that is not known."""
+    online = read_online()
+    if online is None:
+        return ""
+    if not online:
+        return '<span class="pill">지금 접속 중인 사람 없음</span>'
+    return f'<span class="pill live">● 지금 {len(online)}명 접속 중</span>'
+
+
+def describe_login(base, active):
+    """Return who logged in to a sandbox and, while that session lasts, who else is online."""
+    mine = (read_logins(base + ".user") or [None])[0]
+    data = {"user": mine[1] if mine else None}
+    online = read_online() if active else None
+    if online is not None:
+        online.sort(key=lambda login: -login[0])
+        # Two sessions of one account from the same second look alike, so mark only one.
+        me = online.index(mine) if mine in online else -1
+        now = time.time()
+        data["online"] = [{"name": name, "seconds": max(0, int(now - since)), "me": i == me}
+                          for i, (since, name) in enumerate(online)]
+    return data
+
+
 def list_sandbox(base, raw_url):
     """List the files and directories of a sandbox, without following links.
 
@@ -109,6 +152,7 @@ def list_sandbox(base, raw_url):
             data.update(active=False, expiresAt=int(f.read().strip() or 0))
     except (OSError, ValueError):
         pass
+    data.update(describe_login(base, data["active"]))
     return data
 
 
@@ -148,7 +192,10 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in PAGES:
             name, ctype = PAGES[url.path]
             with open(os.path.join(STATIC, name), "rb") as f:
-                return self.send(200, f.read(), ctype)
+                body = f.read()
+            if name == "index.html":
+                body = body.replace(b"<!--online-->", online_badge().encode())
+            return self.send(200, body, ctype)
 
         m = ROUTE.fullmatch(url.path)
         base = sandbox_dir(m.group(1)) if m else None
