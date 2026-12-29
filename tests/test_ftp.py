@@ -1,4 +1,5 @@
 """End-to-end tests: run the real server and talk to it over TCP."""
+import calendar
 import fcntl
 import ftplib
 import glob
@@ -671,6 +672,22 @@ class PortBounceTests(FtpTestCase):
             self.assertEqual(stranger.recv(100), b"")
             self.assertIn(b"blob.bin", data.makefile("rb").read())
         self.assertTrue(ftp.getresp().startswith("226"))
+
+
+class GreetingTests(FtpTestCase):
+    def test_time_and_zone_of_the_greeting_agree(self):
+        for zone, name, hours in (("UTC0", "UTC", 0), ("KST-9", "KST", 9)):
+            self.proc.terminate()
+            self.proc.wait()
+            self.extra_env = {"TZ": zone}
+            self.assertTrue(self.start_server())
+            with socket.create_connection((HOST, self.port), 5) as sock:
+                line = sock.makefile("rb").readline().decode()
+            shown = re.search(r", (\w{3} \w{3} \d\d [\d:]{8} \d{4}) (\w+)\) ready", line)
+            self.assertIsNotNone(shown, line)
+            self.assertEqual(shown[2], name)
+            sent = calendar.timegm(time.strptime(shown[1])) - hours * 3600
+            self.assertLess(abs(time.time() - sent), 60, line)
 
 
 class AddressFamilyTests(FtpTestCase):

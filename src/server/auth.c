@@ -250,8 +250,7 @@ int read_motd_welcome(char *out, size_t out_sz) {
     if (tm_info == NULL) {
         return -1;
     }
-    strftime(time_buf, sizeof(time_buf), "%a %b %d %H:%M:%S %Y", tm_info);
-    strncat(time_buf, " KST", sizeof(time_buf) - strlen(time_buf) - 1);
+    strftime(time_buf, sizeof(time_buf), "%a %b %d %H:%M:%S %Y %Z", tm_info);
 
     pct = strstr(line_buf, "%s");
     if (pct == NULL) {
