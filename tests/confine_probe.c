@@ -116,7 +116,7 @@ static void check_process(pid_t sibling, pid_t parent) {
 }
 
 /** What Landlock refuses. */
-static void check_landlock(const char *sibling, pid_t sibling_pid, pid_t parent) {
+static void check_landlock(const char *start, const char *sibling, pid_t sibling_pid, pid_t parent) {
     char *const argv[] = { "true", NULL };
     const char *root = getenv("MYFTP_ROOT");
     char path[PATH_LEN];
@@ -145,6 +145,8 @@ static void check_landlock(const char *sibling, pid_t sibling_pid, pid_t parent)
     snprintf(inside, sizeof(inside), "%s/new", root);
     denied(open(inside, O_WRONLY | O_CREAT, 0600), "create a file in the template");
 
+    snprintf(path, sizeof(path), "%s/accounts", start);
+    denied(open(path, O_RDONLY), "read the accounts file");
     denied(open("/etc/hostname", O_RDONLY), "read another file in /etc");
     denied(open("/etc/passwd", O_WRONLY), "write to /etc/passwd");
     denied(open("/proc/self/status", O_RDONLY), "read /proc");
@@ -234,7 +236,7 @@ int main(int argc, char **argv) {
         check_allowed(start);
         check_process(sibling, parent);
         if (s_abi > 0) {
-            check_landlock(argv[2], sibling, parent);
+            check_landlock(start, argv[2], sibling, parent);
         }
         _exit(s_failed);
     }

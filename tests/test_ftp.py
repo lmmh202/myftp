@@ -1562,6 +1562,8 @@ class ConfinementTests(FtpTestCase):
                 "src/server/reply.c", "src/common/io.c", "src/common/net.c",
                 "src/common/tls.c")
         boxes = [os.path.join(self.tmp, "sessions", f"session-{n}") for n in "ab"]
+        with open(os.path.join(self.conf, "accounts"), "w") as f:
+            f.write("x")
         # 0 uses the real version; the others make the kernel look older.
         for abi, wrapper in ((0, ()), (2, ()), (3, ()), (5, ()), (1, ()), (0, self.blocker(444))):
             with self.subTest(abi=abi, blocked=bool(wrapper)):

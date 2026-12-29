@@ -106,7 +106,7 @@ int check_client_access(const struct sockaddr_storage *client) {
  * Split a passwd line (name:hash:...) in place and parse its hash field.
  * Returns -1 for anything but a usable entry, such as a plaintext password.
  */
-static int parse_passwd_line(char *line, struct pw_hash *pw) {
+int parse_passwd_line(char *line, struct pw_hash *pw) {
     char *name_end = strchr(line, ':');
 
     if (name_end == NULL || name_end == line || name_end - line >= USER_NAME_LEN) {
@@ -152,29 +152,26 @@ int check_passwd_file(void) {
 }
 
 /**
- * Return whether a username and password match the passwd file. The whole file
- * is read and the same number of iterations is spent whoever the user is, so
- * that the time taken does not tell which users exist.
+ * Look for a user in ./passwd. Always reads the whole file, and reports the
+ * highest iteration count in it, or 0 without entries.
  */
-int user_match(const char *user, const char *passwd) {
+static int find_passwd(const char *user, struct pw_hash *found, uint32_t *cost) {
     FILE *fp = fopen("passwd", "r");
     char *line = NULL;
     size_t cap = 0;
     struct pw_hash pw;
-    struct pw_hash found = { 0 };    // stays a dummy for an unknown user
-    uint32_t cost = 0;               // highest iteration count in the file
     int known = 0;
-    int match;
 
+    *cost = 0;
     while (fp != NULL && getline(&line, &cap, fp) > 0) {
         if (parse_passwd_line(line, &pw) < 0) {
             continue;
         }
-        if (pw.iterations > cost) {
-            cost = pw.iterations;
+        if (pw.iterations > *cost) {
+            *cost = pw.iterations;
         }
         if (!known && strcmp(line, user) == 0) {
-            found = pw;
+            *found = pw;
             known = 1;
         }
     }
@@ -182,7 +179,39 @@ int user_match(const char *user, const char *passwd) {
     if (fp != NULL) {
         fclose(fp);
     }
+    return known;
+}
 
+/** Return whether a user is in ./passwd, and so not a registered account. */
+int in_passwd(const char *user) {
+    struct pw_hash pw;
+    uint32_t cost;
+
+    return find_passwd(user, &pw, &cost);
+}
+
+/**
+ * Return whether a username and password match the passwd file or a registered
+ * account, or -1 if the parent does not allow another attempt. The same number
+ * of iterations is spent whoever the user is, so that the time taken does not
+ * tell which users exist.
+ */
+int user_match(const char *user, const char *passwd) {
+    struct pw_hash found = { 0 };    // stays a dummy for an unknown user
+    uint32_t cost;
+    uint32_t account_cost = 0;
+    int known = find_passwd(user, &found, &cost);
+    int match;
+    int status;
+
+    if (!known && accounts_ready()) {
+        status = look_up_account(user, &found, &account_cost);
+        if (status == ACCOUNT_LIMITED || status == ACCOUNT_FAILED) {
+            return -1;
+        }
+        known = status == ACCOUNT_OK;
+        cost = account_cost > cost ? account_cost : cost;
+    }
     match = pw_hash_match(&found, cost > 0 ? cost : PW_ITERATIONS, passwd);
     return known && match;
 }
@@ -256,6 +285,76 @@ static int fail_login(int connfd) {
     return 0;
 }
 
+/** Open the file space of a client whose login is accepted. Returns 1, or -1 when the session must end. */
+static int finish_login(int connfd) {
+    const char *root = getenv("MYFTP_ROOT");
+    const char *web = getenv("MYFTP_WEB_URL");
+    const char *token = sandbox_token();
+    char msg[BUF_SIZE];
+
+    if ((root != NULL && chdir(root) < 0) || enter_sandbox() < 0 || init_session_root() < 0) {
+        send_reply(connfd, 530, "Failed to log-in");
+        log_client(g_session.client_user, "LOG_FAIL");
+        return -1;
+    }
+    report_online(g_session.client_user);
+    // The session link goes straight to the socket: logging it would leak the token.
+    if (web != NULL && web[0] != '\0' && token != NULL) {
+        snprintf(msg, sizeof(msg), "230-Watch your files live: %s/s/%s\r\n", web, token);
+        net_write_full(connfd, msg, strlen(msg));
+    }
+    snprintf(msg, sizeof(msg), "User %s logged in.", g_session.client_user);
+    send_reply(connfd, 230, msg);
+    log_client(g_session.client_user, "LOG_IN");
+    g_session.logged_in = 1;
+    g_session.session_start = time(NULL);
+    return 1;
+}
+
+/**
+ * SITE REGISTER: make an account with the name of the last USER, and log in.
+ * Every refusal counts as a failed login, because each may cost a hash.
+ */
+static int exec_register(int connfd, const char *password) {
+    const char *user = g_session.client_user;
+    int code = 450;
+    const char *why = "Cannot make the account, try again later.";
+
+    if (!net_is_tls(connfd)) {
+        send_reply(connfd, 530, "TLS is required, send AUTH TLS first.");
+        return 0;
+    }
+    if (user[0] == '\0') {
+        send_reply(connfd, 503, "Send USER first.");
+        return 0;
+    }
+    if (!valid_account_name(user)) {
+        code = 501;
+        why = "A name has 3 to 20 characters: a-z, 0-9, _ and -.";
+    } else if (strlen(password) < ACCOUNT_PW_MIN || strlen(password) > PW_MAX_LEN) {
+        code = 501;
+        why = "A password has at least 8 characters.";
+    } else {
+        switch (register_account(user, password)) {
+        case ACCOUNT_OK:
+            log_client(user, "LOG_REGISTER");
+            return finish_login(connfd);
+        case ACCOUNT_TAKEN:
+            code = 550;
+            why = "That name is taken.";
+            break;
+        case ACCOUNT_LIMITED:
+            why = "Too many attempts from your network, try again later.";
+            break;
+        case ACCOUNT_FULL:
+            why = "No more accounts can be made.";
+            break;
+        }
+    }
+    send_reply(connfd, code, why);
+    return ++g_session.auth_fail_count >= AUTH_MAX_FAILS ? -1 : 0;
+}
+
 /** Process a command received before login. */
 int handle_auth_cmd(int connfd, char *cmd, char *arg1) {
     char msg[BUF_SIZE];
@@ -271,6 +370,12 @@ int handle_auth_cmd(int connfd, char *cmd, char *arg1) {
         if (g_session.client_user[0] == '\0') {
             return fail_login(connfd);
         }
+        // The same for every name outside passwd, whether or not it is registered.
+        if (accounts_ready() && !net_is_tls(connfd) && !in_passwd(g_session.client_user)) {
+            g_session.client_user[0] = '\0';
+            send_reply(connfd, 530, "TLS is required for this account, send AUTH TLS first.");
+            return 0;
+        }
         snprintf(msg, sizeof(msg), "Password is required for %s.", g_session.client_user);
         send_reply(connfd, 331, msg);
         return 0;
@@ -285,30 +390,14 @@ int handle_auth_cmd(int connfd, char *cmd, char *arg1) {
             arg1 = "";
         }
 
-        if (user_match(g_session.client_user, arg1) == 1) {
-            const char *root = getenv("MYFTP_ROOT");
-
-            if ((root != NULL && chdir(root) < 0) || enter_sandbox() < 0 ||
-                init_session_root() < 0) {
-                send_reply(connfd, 530, "Failed to log-in");
-                log_client(g_session.client_user, "LOG_FAIL");
-                return -1;
-            }
-            // The session link goes straight to the socket: logging it would leak the token.
-            const char *web = getenv("MYFTP_WEB_URL");
-            const char *token = sandbox_token();
-            if (web != NULL && web[0] != '\0' && token != NULL) {
-                snprintf(msg, sizeof(msg), "230-Watch your files live: %s/s/%s\r\n", web, token);
-                net_write_full(connfd, msg, strlen(msg));
-            }
-            snprintf(msg, sizeof(msg), "User %s logged in.", g_session.client_user);
-            send_reply(connfd, 230, msg);
-            log_client(g_session.client_user, "LOG_IN");
-            g_session.logged_in = 1;
-            g_session.session_start = time(NULL);
-            return 1;
+        switch (user_match(g_session.client_user, arg1)) {
+        case 1:
+            return finish_login(connfd);
+        case -1:
+            send_reply(connfd, 421, "Too many failed logins from your network, or the server is busy. Try again later.");
+            log_client(g_session.client_user, "LOG_FAIL");
+            return -1;
         }
-
         return fail_login(connfd);
     }
 
@@ -329,6 +418,10 @@ int handle_auth_cmd(int connfd, char *cmd, char *arg1) {
     if (strcmp(cmd, "PROT") == 0) {
         exec_prot(connfd, trim_arg(arg1));
         return 0;
+    }
+
+    if (strcmp(cmd, "SITE") == 0 && accounts_ready() && register_password(arg1) != NULL) {
+        return exec_register(connfd, register_password(arg1));
     }
 
     if (strcmp(cmd, "QUIT") == 0) {
