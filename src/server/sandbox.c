@@ -11,6 +11,9 @@
 #define SANDBOX_PREFIX "session-"
 #define SANDBOX_NAME_LEN (sizeof("/" SANDBOX_PREFIX) - 1 + SANDBOX_TOKEN_BYTES * 2)
 #define ENDED_SUFFIX ".ended"        // marker beside a sandbox whose session has ended
+#define USER_SUFFIX ".user"          // beside a sandbox: who logged in to it, and when
+#define NEW_SUFFIX ".new"            // a file that is still being written
+#define ONLINE_FILE SANDBOX_PREFIX "online" // beside the sandboxes: the same for every live session
 
 struct ended_box {                   // one ended sandbox found by sweep_sandboxes
     time_t ended;
@@ -43,6 +46,24 @@ static void remove_tree(const char *path) {
     if (nftw(path, remove_entry, 16, FTW_DEPTH | FTW_PHYS) < 0) {
         unlink(path);                // macOS refuses to walk a plain file
     }
+}
+
+/**
+ * Delete a sandbox and what lies beside it. The sandbox goes first, so that the
+ * web view never sees an ended one without its marker.
+ */
+static void delete_sandbox(const char *path) {
+    static const char *const suffixes[] = { ENDED_SUFFIX, USER_SUFFIX };
+    char beside[PATH_MAX];
+    size_t i;
+
+    remove_tree(path);
+    for (i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+        if (snprintf(beside, sizeof(beside), "%s%s", path, suffixes[i]) < (int)sizeof(beside)) {
+            unlink(beside);
+        }
+    }
+    wipe(beside, sizeof(beside));
 }
 
 /** Copy a regular file, keeping its permission bits. */
@@ -104,7 +125,7 @@ static int copy_tree(const char *src, const char *dst) {
     return rc;
 }
 
-/** Delete every sandbox, live or ended. Returns 0 when sandboxes are disabled. */
+/** Delete every sandbox, live or ended, and the list of who is online. Returns 0 when sandboxes are disabled. */
 int clear_sandboxes(void) {
     char path[PATH_MAX];
     DIR *dp;
@@ -224,6 +245,50 @@ int enter_sandbox(void) {
     return 0;
 }
 
+/**
+ * In the parent: write a file for the web view, which sees all of it or
+ * nothing. If that fails there is no file, rather than one that is out of date.
+ */
+static void share_file(const char *path, const char *text) {
+    char tmp[PATH_LEN + 32];
+    int fd;
+    int rc = -1;
+
+    snprintf(tmp, sizeof(tmp), "%s" NEW_SUFFIX, path);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        rc = write_full(fd, text, strlen(text));
+        close(fd);
+    }
+    if (rc < 0 || rename(tmp, path) < 0) {
+        unlink(tmp);
+        unlink(path);
+        log_event("Cannot tell the web view who is online");
+    }
+    wipe(tmp, sizeof(tmp));          // the token; sessions inherit the stack
+}
+
+/** In the parent: replace the list of who is online that the web view reads. */
+void share_online(const char *text) {
+    char path[PATH_LEN + sizeof("/" ONLINE_FILE)];
+
+    if (s_parent[0] != '\0') {
+        snprintf(path, sizeof(path), "%s/%s", s_parent, ONLINE_FILE);
+        share_file(path, text);
+    }
+}
+
+/** In the parent: tell the web view who logged in to a sandbox. */
+void share_user(const char *sandbox, const char *line) {
+    char path[PATH_LEN + sizeof(USER_SUFFIX)];
+
+    if (sandbox[0] != '\0') {
+        snprintf(path, sizeof(path), "%s%s", sandbox, USER_SUFFIX);
+        share_file(path, line);
+        wipe(path, sizeof(path));
+    }
+}
+
 /** Return how many seconds a sandbox outlives its session, from MYFTP_SANDBOX_GRACE. */
 static int sandbox_grace(void) {
     const char *v = getenv("MYFTP_SANDBOX_GRACE");
@@ -261,7 +326,7 @@ void end_sandbox(const char *path, int keep) {
             unlink(marker);
         }
     }
-    remove_tree(path);
+    delete_sandbox(path);
 }
 
 /** Order ended sandboxes newest first. */
@@ -325,11 +390,8 @@ void sweep_sandboxes(void) {
         if (now - boxes[i].ended < sandbox_grace() && i < (size_t)max_ended) {
             continue;
         }
-        // The sandbox first, so the viewer never sees one without its marker.
         if (snprintf(path, sizeof(path), "%s/%s", s_parent, boxes[i].name) < (int)sizeof(path)) {
-            remove_tree(path);
-            strcat(path, ENDED_SUFFIX);
-            unlink(path);
+            delete_sandbox(path);
         }
     }
     // Sessions inherit this heap, and the names are the keys to the web view.

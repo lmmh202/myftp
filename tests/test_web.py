@@ -174,6 +174,65 @@ class ViewerTests(ViewerMixin, unittest.TestCase):
         self.assertEqual(data["expiresAt"], 1_800_000_600)
         self.assertEqual(len(data["entries"]), 4)
 
+    def share(self, name, lines):
+        with open(os.path.join(self.tmp, name), "wb") as f:
+            f.write(b"".join(line + b"\n" for line in lines))
+
+    def files(self):
+        return json.loads(self.get(f"/s/{TOKEN}/files")[2])
+
+    def test_front_page_shows_only_how_many_are_online(self):
+        page = self.get("/")[2].decode()
+        self.assertNotIn("접속 중</span>", page)  # a server without accounts says nothing
+        self.assertNotIn("<!--", page)
+        self.share("session-online", [])
+        self.assertIn('<span class="pill">지금 접속 중인 사람 없음</span>', self.get("/")[2].decode())
+        self.share("session-online", [b"1800000000 jisoo", b"1800000001 minhyeong"])
+        page = self.get("/")
+        self.assertIn('<span class="pill live">● 지금 2명 접속 중</span>', page[2].decode())
+        self.assertEqual(page[1]["Content-Length"], str(len(page[2])))
+        without = self.get("/style.css")[2] + self.get("/app.js")[2]
+        self.assertNotIn(b"1800000000", page[2] + without)
+        self.assertNotIn('<span class="pill live">● 지금 2명 접속 중</span>'.encode(), without)
+
+    def test_names_need_a_live_session(self):
+        now = int(time.time())
+        self.share("session-online", [b"%d demo" % (now - 300), b"%d demo" % (now - 90), b"%d jisoo" % now])
+        self.share(f"session-{TOKEN}.user", [b"%d demo" % (now - 90)])
+        data = self.files()
+        self.assertEqual(data["user"], "demo")
+        self.assertEqual([(p["name"], p["me"]) for p in data["online"]],
+                         [("jisoo", False), ("demo", True), ("demo", False)])
+        for person, seconds in zip(data["online"], (0, 90, 300)):
+            self.assertAlmostEqual(person["seconds"], seconds, delta=5)
+
+        for path in (f"/s/{'f' * 32}/files", "/s/online/files", "/s/online", "/session-online", "/online",
+                     f"/s/{TOKEN}/raw/../session-online", f"/s/{TOKEN}.user/files", f"/s/{TOKEN}"):
+            self.assertNotIn(b"jisoo", self.get(path)[2], path)
+
+        with open(self.box + ".ended", "w") as f:
+            f.write("1800000600\n")
+        data = self.files()
+        self.assertEqual(data["user"], "demo")
+        self.assertNotIn("online", data)
+
+    def test_two_logins_that_look_alike(self):
+        self.share("session-online", [b"1700000000 demo", b"1700000000 demo"])
+        self.share(f"session-{TOKEN}.user", [b"1700000000 demo"])
+        self.assertEqual([p["me"] for p in self.files()["online"]], [True, False])
+
+    def test_odd_online_files(self):
+        data = self.files()
+        self.assertIsNone(data["user"])
+        self.assertNotIn("online", data)
+        self.share("session-online", [b'9999999999 a "b" <i>\xff'])  # a clock set back, and a name from passwd
+        self.assertEqual(self.files()["online"], [{"name": 'a "b" <i>\ufffd', "seconds": 0, "me": False}])
+        self.share("session-online", [b"garbage"])
+        self.share(f"session-{TOKEN}.user", [])
+        data = self.files()
+        self.assertEqual((data["active"], data["user"], "online" in data), (True, None, False))
+        self.assertEqual(self.get("/")[0], 200)
+
     def test_sigterm_stops_the_viewer(self):
         # Exit status 0 rather than -SIGTERM proves the handler, which PID 1 in a container needs.
         with socket.create_connection((HOST, self.web_port), 5) as stalled:

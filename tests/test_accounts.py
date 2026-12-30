@@ -3,6 +3,7 @@ import ftplib
 import fcntl
 import glob
 import hashlib
+import json
 import os
 import pty
 import re
@@ -19,6 +20,7 @@ import unittest
 from test_ftp import (CLI, HOST, HOST6, HAS_IPV6, PASSWORD, ROOT, SRV, USER, FtpTestCase, RawSession,
                       ScriptedClientCase, ScriptedServer, child_pids, free_port, passwd_entry)
 from test_tls import TlsTestCase, built_with_tls
+from test_web import ViewerMixin
 
 SECRET = "correct horse"
 
@@ -229,6 +231,92 @@ class AccountTests(AccountCase):
                         *glob.glob("src/common/*.c", root_dir=ROOT)], cwd=ROOT, check=True)
         done = subprocess.run([out], capture_output=True, text=True, timeout=15)
         self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+
+class WebOnlineTests(ViewerMixin, AccountCase):
+    """What the server tells the web view about who is online."""
+
+    def setUp(self):
+        super().setUp()
+        self.sessions = os.path.join(self.tmp, "sessions")
+        self.start_viewer(self.sessions)
+
+    def names(self, token):
+        data = json.loads(self.get(f"/s/{token}/files")[2])
+        people = data.get("online")
+        return data.get("user"), people and sorted((p["name"], p["me"]) for p in people)
+
+    def wait_for(self, value, get):
+        for _ in range(100):
+            if get() == value:
+                return
+            time.sleep(0.05)
+        self.assertEqual(get(), value)
+
+    def front_page(self):
+        m = re.search(r"지금 (\d+)명 접속 중|지금 접속 중인 사람 없음", self.get("/")[2].decode())
+        return m and int(m[1] or 0)
+
+    def token(self, reply):
+        return re.search(r"/s/([0-9a-f]{32})", reply)[1]
+
+    def test_logins_and_ends(self):
+        self.assertEqual(self.front_page(), 0)
+        member, reply = self.register("member")
+        mine = self.token(reply)
+        self.assertEqual(self.names(mine), ("member", [("member", True)]))
+        before = child_pids(self.proc.pid)
+        demo = self.connect(tls=False)
+        demo.sendcmd(f"USER {USER}")
+        self.assertEqual(self.front_page(), 1)  # not logged in yet
+        other = self.token(demo.sendcmd(f"PASS {PASSWORD}"))
+        self.assertEqual(self.front_page(), 2)
+        self.assertEqual(self.names(mine), ("member", [(USER, False), ("member", True)]))
+        self.assertEqual(self.names(other), (USER, [(USER, True), ("member", False)]))
+
+        os.kill((child_pids(self.proc.pid) - before).pop(), signal.SIGKILL)
+        self.wait_for((USER, None), lambda: self.names(other))
+        self.assertEqual(self.names(mine), ("member", [("member", True)]))
+        member.quit()
+        self.wait_for(0, self.front_page)
+        self.assertEqual(self.names(mine), ("member", None))
+
+    def test_shared_files(self):
+        _, reply = self.register("member")
+        path = os.path.join(self.sessions, "session-online")
+        with open(path) as f:
+            text = f.read()
+        self.assertRegex(text, r"^\d+ member\n$")
+        self.assertAlmostEqual(int(text.split()[0]), time.time(), delta=10)
+        with open(os.path.join(self.sessions, f"session-{self.token(reply)}.user")) as f:
+            self.assertEqual(f.read(), text)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertFalse([name for name in os.listdir(self.sessions) if name.endswith(".new")])
+        self.proc.terminate()
+        self.proc.wait()
+        self.assertEqual(os.listdir(self.sessions), [])
+        self.assertIsNone(self.front_page())
+
+    def test_names_go_with_the_sandbox(self):
+        for grace in ("0", "1"):
+            with self.subTest(grace=grace):
+                self.restart(MYFTP_SANDBOX_GRACE=grace)
+                ftp, _ = self.sign_in(USER, PASSWORD)
+                self.wait_for(3, lambda: len(os.listdir(self.sessions)))
+                ftp.quit()
+                self.wait_for(0, self.front_page)
+                time.sleep(float(grace) + 0.1)
+                self.connect()  # wakes the server, which sweeps
+                self.wait_for(["session-online"], lambda: [
+                    name for name in os.listdir(self.sessions) if not os.path.isdir(os.path.join(self.sessions, name))])
+
+    def test_a_killed_server_leaves_nothing_behind_for_the_next(self):
+        self.register("member")
+        self.assertEqual(self.front_page(), 1)
+        self.proc.kill()
+        self.restart()
+        self.assertEqual(self.front_page(), 0)
+        self.wait_for(["session-online"], lambda: os.listdir(self.sessions))
 
 
 class AccountLimitTests(AccountCase):

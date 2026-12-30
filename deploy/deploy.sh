@@ -28,9 +28,11 @@ cd /opt/stacks/myftp
 docker compose build --pull
 docker compose up -d
 docker compose ps --format '{{.Name}} {{.Image}} {{.Status}}'
-# Keep the three newest images of each service for rollback.
+# Keep the three images of each service that were deployed last, for rollback. That is the time
+# they were tagged: a service that did not change is built from the cache and keeps its creation time.
 for repo in myftp myftp-web; do
-  docker images \$repo --format '{{.CreatedAt}} {{.Tag}}' | sort -r | tail -n +4 | awk '{print \$NF}' |
-    xargs -r -I{} docker rmi \$repo:{} >/dev/null
+  docker images \$repo --format '{{.Repository}}:{{.Tag}}' |
+    xargs -rI{} docker image inspect --format '{{.Metadata.LastTagTime.Unix}} {}' {} |
+    sort -rn | tail -n +4 | cut -d' ' -f2 | xargs -r docker rmi >/dev/null
 done"
 echo "deployed $tag; try: curl -u demo:demo123 ftp://$domain:2121/hello.txt"

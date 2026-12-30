@@ -17,6 +17,7 @@
 #define NETWORKS_MAX 512             // networks remembered for the limits
 #define ACCOUNTS_FILE_MAX (16 * 1024 * 1024)
 #define REPLY_TIMEOUT_S 5
+#define ONLINE_LINE (USER_NAME_LEN + 24) // a name and its login time for the web view
 #define WHO_PAGE 16                  // keeps a reply under the 2048 bytes macOS sends at once
 
 enum { OP_LOOKUP, OP_CHECK, OP_REGISTER, OP_ONLINE, OP_WHO };
@@ -65,12 +66,13 @@ static const char *s_file;           // NULL when registration is off
 // In the parent only; a session wipes them when it starts.
 static struct network s_networks[NETWORKS_MAX];
 static struct online s_online[MAX_CLIENTS_CAP];
+static long long s_login_time[MAX_CLIENTS_CAP]; // time() of the login, for the web view
 static char s_looked_up[MAX_CLIENTS_CAP][USER_NAME_LEN]; // the account that the last request asked for
 
 static int s_channel = -1;           // in a session: its end of the socket pair
 
 /** Clear memory that a session must not inherit; volatile keeps the compiler from dropping it. */
-static void wipe(void *mem, size_t len) {
+void wipe(void *mem, size_t len) {
     volatile char *p = mem;
 
     while (len-- > 0) {
@@ -409,11 +411,47 @@ static void list_online(int slot, struct reply *out) {
     }
 }
 
+/** Write "<login time> <name>" for a session. The name has no line break: mask_control has seen it. */
+static int format_online(int slot, char *out, size_t cap) {
+    return snprintf(out, cap, "%lld %s\n", s_login_time[slot], s_online[slot].name);
+}
+
+/** In the parent: tell the web view who is logged in, one line per session. */
+void publish_online(void) {
+    char text[MAX_CLIENTS_CAP * ONLINE_LINE] = "";
+    size_t len = 0;
+    int i;
+
+    if (!accounts_ready()) {
+        return;
+    }
+    for (i = 0; i < MAX_CLIENTS_CAP; i++) {
+        if (s_online[i].name[0] != '\0') {
+            len += (size_t)format_online(i, text + len, sizeof(text) - len);
+        }
+    }
+    share_online(text);
+    wipe(text, len);                 // sessions inherit the stack
+}
+
+/** In the parent: note that a session has logged in. */
+static void add_online(int slot, const char *name, const char *sandbox) {
+    char line[ONLINE_LINE];
+
+    snprintf(s_online[slot].name, sizeof(s_online[slot].name), "%s", name);
+    mask_control(s_online[slot].name);
+    s_online[slot].since = monotonic_ms();
+    s_login_time[slot] = (long long)time(NULL);
+    format_online(slot, line, sizeof(line));
+    share_user(sandbox, line);
+    publish_online();
+}
+
 /**
  * In the parent: answer one request of a session, which is not trusted.
  * Returns -1 once the session has closed its end.
  */
-int answer_session(int slot, int fd, const struct sockaddr_storage *peer) {
+int answer_session(int slot, int fd, const struct sockaddr_storage *peer, const char *sandbox) {
     struct request req;
     struct reply out;
     ssize_t n = recv(fd, &req, sizeof(req), 0);
@@ -439,10 +477,8 @@ int answer_session(int slot, int fd, const struct sockaddr_storage *peer) {
         if (req.op == OP_LOOKUP && out.status == ACCOUNT_OK) {
             memcpy(s_looked_up[slot], req.name, sizeof(req.name));
         }
-    } else if (s_online[slot].name[0] == '\0') {
-        mask_control(req.name);
-        memcpy(s_online[slot].name, req.name, sizeof(req.name));
-        s_online[slot].since = monotonic_ms();
+    } else if (s_online[slot].name[0] == '\0' && req.name[0] != '\0') {
+        add_online(slot, req.name, sandbox);
         if (same_name) {
             count_use(peer, USE_ATTEMPT, -1); // only failed logins count
         }
@@ -457,8 +493,13 @@ int answer_session(int slot, int fd, const struct sockaddr_storage *peer) {
 
 /** In the parent: forget a session that has ended. */
 void forget_online(int slot) {
+    int was_online = s_online[slot].name[0] != '\0';
+
     memset(&s_online[slot], 0, sizeof(s_online[slot]));
     s_looked_up[slot][0] = '\0';
+    if (was_online) {
+        publish_online();
+    }
 }
 
 /** In a session: keep its end of the socket pair and drop what the parent knows about others. */
@@ -467,6 +508,7 @@ void enter_channel(int fd) {
 
     wipe(s_networks, sizeof(s_networks));
     wipe(s_online, sizeof(s_online));
+    wipe(s_login_time, sizeof(s_login_time));
     wipe(s_looked_up, sizeof(s_looked_up));
     s_channel = fd;
     if (fd >= 0) {

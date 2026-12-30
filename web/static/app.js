@@ -5,6 +5,7 @@ const base = location.pathname.replace(/\/+$/, "");
 const $ = (id) => document.getElementById(id);
 let timer = null;
 let lastBody = "";
+let lastPeople = "";
 
 function formatSize(n) {
   if (n < 1024) return `${n} B`;
@@ -12,10 +13,42 @@ function formatSize(n) {
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
+function formatAge(s) {
+  if (s < 60) return "방금";
+  if (s < 60 * 60) return `${Math.floor(s / 60)}분`;
+  if (s < 24 * 60 * 60) return `${Math.floor(s / (60 * 60))}시간`;
+  return `${Math.floor(s / (24 * 60 * 60))}일`;
+}
+
 function setStatus(text, cls) {
   const el = $("status");
   el.textContent = text;
   el.className = `pill ${cls}`;
+}
+
+// Who logged in, and who is online. The list is missing once the session has ended.
+function renderPeople(data) {
+  if (data.user) $("owner").textContent = `${data.user}의 세션`;
+  $("online").hidden = !data.online;
+  const people = (data.online || []).map((p) => ({
+    name: p.name, me: p.me, note: (p.me ? "나, " : "") + formatAge(p.seconds),
+  }));
+  const text = JSON.stringify(people);
+  if (text === lastPeople) return;
+  lastPeople = text;
+
+  $("online-count").textContent = `${people.length}명`;
+  $("people").replaceChildren(...people.map((p) => {
+    const li = document.createElement("li");
+    li.className = p.me ? "me" : "";
+    const name = document.createElement("strong");
+    name.textContent = p.name;
+    const note = document.createElement("span");
+    note.className = "muted";
+    note.textContent = p.note;
+    li.append(name, " ", note);
+    return li;
+  }));
 }
 
 async function preview(entry) {
@@ -90,11 +123,13 @@ async function poll() {
       $("hint").textContent = "이 세션 공간은 삭제되었습니다. 다시 접속하면 새 링크를 받습니다.";
       $("files").replaceChildren();
       $("empty").hidden = true;
+      $("online").hidden = true;
       clearInterval(timer);
       return;
     }
     const data = await res.json();
     render(data);
+    renderPeople(data);
     if (data.active) {
       setStatus("● 실시간", "live");
     } else {

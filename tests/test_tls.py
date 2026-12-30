@@ -120,7 +120,9 @@ class RecordSession:
                     self.incoming.write_eof()
 
     def flush(self):
-        self.sock.sendall(self.outgoing.read())
+        data = self.outgoing.read()
+        if data:  # macOS refuses even an empty send once the server has closed, though its reply can still be read
+            self.sock.sendall(data)
 
     def record(self, data):
         """Encrypt data into one record without sending it."""
