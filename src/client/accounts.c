@@ -147,13 +147,11 @@ int show_online(void) {
     int is_first = 1;
 
     if (start_ftp_line("SITE WHO\r\n") < 0 || read_line(g_sockfd, line, sizeof(line)) < 0) {
-        write_error("Error: socket I/O failed\n");
         return 1;
     }
     if (sscanf(line, "200-%d online", &count) != 1) {
         // Another server, or a refusal: show whatever it says.
         if (read_reply_rest(g_sockfd, line, sizeof(line)) < 0) {
-            write_error("Error: socket I/O failed\n");
             return 1;
         }
         print_reply_line(line);
@@ -163,7 +161,7 @@ int show_online(void) {
     write_str(head);
     while (1) {
         if (read_line(g_sockfd, line, sizeof(line)) < 0) {
-            write_error("\nError: socket I/O failed\n");
+            write_str("\n");
             return 1;
         }
         if (strncmp(line, "200 ", 4) == 0) {

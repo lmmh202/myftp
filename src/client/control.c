@@ -7,7 +7,16 @@ char g_transfer_type = 'I';          // 'I' binary, 'A' ascii
 int g_passive = 1;                   // 1 passive, 0 active data channel
 char g_last_reply[BUF_SIZE];         // most recent control reply line
 int g_abandoned_xfer = 0;            // 1 while the replies of a given-up transfer may still come
+int g_conn_lost = 0;                 // 1 once the server has ended the control connection
 volatile sig_atomic_t g_sigint = 0;  // set by SIGINT handler
+
+/** Note that the control connection failed, unless it was Ctrl-C that ended the wait. Returns -1. */
+static int conn_failed(void) {
+    if (!g_sigint) {
+        g_conn_lost = 1;
+    }
+    return -1;
+}
 
 /**
  * Read one line from the control connection, keeping at most cap - 1 bytes and
@@ -22,11 +31,11 @@ int read_line(int fd, char *buf, size_t cap) {
     while (1) {
         n = net_read(fd, &ch, 1);
         if (n < 0) {
-            return -1;
+            return conn_failed();
         }
         if (n == 0) {
             if (i == 0) {
-                return -1;
+                return conn_failed();
             }
             break;
         }
@@ -48,12 +57,16 @@ int read_line(int fd, char *buf, size_t cap) {
 /**
  * Read what is left of a reply whose first line is in buf. A multi-line reply
  * ("123-" ... "123 ") has its earlier lines printed here; buf receives the
- * final line, which holds the code. Returns its length or -1.
+ * final line, which holds the code. Returns its length or -1. After a 421 the
+ * server closes the connection, whatever the command was.
  */
 int read_reply_rest(int fd, char *buf, size_t cap) {
     char code[4];
     int n = (int)strlen(buf);
 
+    if (strncmp(buf, "421", 3) == 0) {
+        g_conn_lost = 1;
+    }
     if (n < 4 || buf[3] != '-') {
         return n;
     }
@@ -89,13 +102,36 @@ void print_reply_line(const char *line) {
     write_str("\n");
 }
 
-/** Read one reply into g_last_reply and print it. Returns its code, or -1. */
+/** Read one reply into g_last_reply and print it. Returns its code, or -1 if the connection is lost (also after a 421). */
 int read_reply_code(void) {
     if (read_reply(g_sockfd, g_last_reply, sizeof(g_last_reply)) < 0) {
         return -1;
     }
     print_reply_line(g_last_reply);
-    return get_reply_code(g_last_reply);
+    return g_conn_lost ? -1 : get_reply_code(g_last_reply);
+}
+
+/**
+ * At the prompt, when the control connection has input that no command asked
+ * for: read and print the reply on a new line. Returns its code, 0 if there was
+ * none (TLS also sends records of its own), or -1 if the connection is lost.
+ */
+int read_unasked_reply(void) {
+    ssize_t n = net_read_within(g_sockfd, g_last_reply, 1, UNASKED_REPLY_MS);
+
+    if (n < 0 && (errno == ETIMEDOUT || g_sigint)) {
+        return 0;
+    }
+    write_str("\n");
+    if (n <= 0) {
+        return conn_failed();
+    }
+    if (read_line(g_sockfd, g_last_reply + 1, sizeof(g_last_reply) - 1) < 0 ||
+        read_reply_rest(g_sockfd, g_last_reply, sizeof(g_last_reply)) < 0) {
+        return -1;
+    }
+    print_reply_line(g_last_reply);
+    return g_conn_lost ? -1 : get_reply_code(g_last_reply);
 }
 
 /**
@@ -127,7 +163,7 @@ int start_ftp_line(const char *line) {
     if (write_full(STDOUT_FILENO, line, strcspn(line, "\r\n")) == 0) {
         write_str("\n");
     }
-    return net_write_full(g_sockfd, line, strlen(line));
+    return net_write_full(g_sockfd, line, strlen(line)) < 0 ? conn_failed() : 0;
 }
 
 /** Echo an FTP command, send it on the control connection, and print one reply. */

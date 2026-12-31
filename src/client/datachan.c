@@ -66,7 +66,9 @@ int listen_data_port(void) {
         return -1;
     }
     if (announce_data_port(&addr) != 200) {
-        write_error("Error: the server did not accept the data port\n");
+        if (!g_conn_lost) {
+            write_error("Error: the server did not accept the data port\n");
+        }
         close(fd);
         return -1;
     }
@@ -222,7 +224,6 @@ int setup_data_passive(void) {
     success = is_ipv6 ? 229 : 227;
     code = request_passive(is_ipv6 ? "EPSV\r\n" : "PASV\r\n", success);
     if (code < 0) {
-        write_error("Error: socket I/O failed\n");
         return -1;
     }
     if (code != success) {

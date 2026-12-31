@@ -2,6 +2,8 @@
 
 #include "control.h"
 
+#include <termios.h>
+
 /** Record SIGINT for cleanup in the main loop. */
 void on_sigint(int signo) {
     (void)signo;
@@ -74,37 +76,97 @@ static int connect_to(const char *host, const char *port) {
     return fd;
 }
 
+/** Return a number of seconds from the environment, or fallback if it is not set to a positive one. */
+static int env_seconds(const char *name, int fallback) {
+    const char *value = getenv(name);
+
+    return (value != NULL && atoi(value) > 0) ? atoi(value) : fallback;
+}
+
+/**
+ * Report that the server ended the control connection, for lack of input if
+ * idle_limit is not 0. Returns the exit status of the client.
+ */
+static int end_lost_session(int idle_limit) {
+    char msg[BUF_SIZE];
+
+    if (idle_limit > 0) {
+        snprintf(msg, sizeof(msg), "Disconnected: no input for over %d minutes. "
+                 "Run the command again to reconnect.\n", idle_limit / 60);
+        write_error(msg);
+    } else {
+        write_error("Disconnected: the server closed the connection.\n");
+    }
+    close_control_conn();
+    tcflush(STDIN_FILENO, TCIFLUSH); // or the shell would run what was typed for the client
+    return 1;
+}
+
 /**
  * Wait for user input, sending NOOP every KEEPALIVE_S seconds (MYFTP_KEEPALIVE
  * overrides it) so the server's idle timeout does not end the session, for up
- * to KEEPALIVE_MAX_S of silence.
- * Returns 1 when input is ready, 0 on SIGINT, -1 if the server is gone.
+ * to KEEPALIVE_MAX_S (MYFTP_KEEPALIVE_MAX) of silence. The control connection
+ * is watched too, so the user learns at once when the server ends it.
+ * Returns 1 when input is ready, 0 on SIGINT, -1 if the connection is lost.
+ * *idle_limit is then that maximum if it was the reason, or else 0.
  */
-static int wait_for_input(void) {
-    struct pollfd pfd;
-    char line_buf[BUF_SIZE];
-    const char *env = getenv("MYFTP_KEEPALIVE");
-    int interval = (env != NULL && atoi(env) > 0) ? atoi(env) : KEEPALIVE_S;
+static int wait_for_input(int *idle_limit) {
+    struct pollfd pfds[2];
+    int interval = env_seconds("MYFTP_KEEPALIVE", KEEPALIVE_S);
+    int limit = env_seconds("MYFTP_KEEPALIVE_MAX", KEEPALIVE_MAX_S);
     int idle = 0;
+    int pending;
+    int code;
     int n;
 
-    pfd.fd = STDIN_FILENO;
-    pfd.events = POLLIN;
+    *idle_limit = 0;
+    pfds[0].fd = STDIN_FILENO;
+    pfds[0].events = POLLIN;
+    pfds[1].fd = g_sockfd;
+    pfds[1].events = POLLIN;
     while (1) {
-        n = poll(&pfd, 1, idle < KEEPALIVE_MAX_S ? interval * 1000 : -1);
-        if (n > 0) {
-            return 1;
-        }
+        // A reply that TLS has already decrypted is invisible to poll.
+        pending = net_pending(g_sockfd);
+        n = poll(pfds, 2, pending ? 0 : idle < limit ? interval * 1000 : -1);
         if (n < 0) {
             if (errno == EINTR && !g_sigint) {
                 continue;
             }
             return g_sigint ? 0 : 1;
         }
+        if (pending || pfds[1].revents != 0) {
+            code = read_unasked_reply();
+            if (g_sigint) {
+                return 0;
+            }
+            if (g_conn_lost) {
+                // 421 is the server's own timeout, which it reaches once the NOOPs have stopped.
+                if (idle >= limit && strncmp(g_last_reply, "421", 3) == 0) {
+                    *idle_limit = limit;
+                }
+                return -1;
+            }
+            if (code >= 200) {
+                g_abandoned_xfer = 0; // this was the late reply of that transfer
+            }
+            if (code > 0) {
+                write_str("ftp> ");
+            }
+            continue;
+        }
+        if (n > 0) {
+            return 1;
+        }
         idle += interval;
         if (net_write_full(g_sockfd, "NOOP\r\n", 6) < 0 ||
-            read_reply(g_sockfd, line_buf, sizeof(line_buf)) < 0 || get_reply_code(line_buf) != 200) {
-            write_error("\nConnection closed by the server.\n");
+            read_reply(g_sockfd, g_last_reply, sizeof(g_last_reply)) < 0 || g_conn_lost) {
+            if (g_sigint) {
+                return 0;
+            }
+            write_str("\n");
+            if (strncmp(g_last_reply, "421", 3) == 0) {
+                print_reply_line(g_last_reply);
+            }
             return -1;
         }
     }
@@ -133,6 +195,7 @@ static int open_session(const char *host, const char *port, int use_tls) {
         return -1;
     }
     net_set_interrupt(&g_sigint);
+    g_conn_lost = 0;
 
     snprintf(msg, sizeof(msg), "Connected to %s.\n", host);
     write_str(msg);
@@ -191,6 +254,7 @@ int main(int argc, char **argv) {
     int use_tls = 0;
     int use_menu = 0;
     const char *port;
+    int idle_limit;
     int uargc;
     int rc;
     int opt;
@@ -244,18 +308,21 @@ int main(int argc, char **argv) {
             cleanup_send_quit();
             return 0;
         }
+        if (g_conn_lost) {
+            return end_lost_session(0);
+        }
 
         if (write(STDOUT_FILENO, "ftp> ", 5) != 5) {
             break;
         }
 
-        rc = wait_for_input();
+        rc = wait_for_input(&idle_limit);
         if (rc == 0) {
             cleanup_send_quit();
             return 0;
         }
         if (rc < 0) {
-            break;
+            return end_lost_session(idle_limit);
         }
         rc = read_input(&input, &input_cap);
         if (rc < 0) {

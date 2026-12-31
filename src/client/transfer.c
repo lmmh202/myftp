@@ -122,7 +122,6 @@ static int try_data_ftp_cmd(const char *ftp_line, int out_fd, int in_fd,
 
     if (start_ftp_line(ftp_line) < 0) {
         net_close(g_passive ? data_connfd : listenfd, 0);
-        write_error("Error: socket I/O failed\n");
         return XFER_FAILED;
     }
     if (listenfd >= 0) {
@@ -138,9 +137,6 @@ static int try_data_ftp_cmd(const char *ftp_line, int out_fd, int in_fd,
     if (code / 100 != 1) {
         if (data_connfd >= 0) {
             net_close(data_connfd, 0);
-        }
-        if (code < 0) {
-            write_error("Error: socket I/O failed\n");
         }
         return (code == 425 || code == 426) ? XFER_NO_DATA : XFER_FAILED;
     }
@@ -197,7 +193,7 @@ int run_data_ftp_cmd(const char *ftp_line, int out_fd, int in_fd,
         return 1;
     }
     rc = try_data_ftp_cmd(ftp_line, out_fd, in_fd, save_name, offset);
-    if (rc == XFER_NO_DATA && !g_passive && !g_sigint) {
+    if (rc == XFER_NO_DATA && !g_passive && !g_sigint && !g_conn_lost) {
         write_str("Active mode failed. Switching to passive mode (\"passive off\" to switch back).\n");
         g_passive = 1;
         if (in_fd >= 0 && lseek(in_fd, offset, SEEK_SET) < 0) {

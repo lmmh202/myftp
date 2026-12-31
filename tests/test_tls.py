@@ -16,8 +16,8 @@ import unittest
 import unittest.mock
 import warnings
 
-from test_ftp import (CLI, HOST, HOST6, HAS_IPV6, PASSWORD, PAYLOAD, ROOT, SRV, USER, FtpTestCase, RawSession,
-                      ScriptedClientCase, ScriptedServer, free_port, reset)
+from test_ftp import (CLI, HOST, HOST6, HAS_IPV6, PASSWORD, PAYLOAD, ROOT, SRV, USER, FtpTestCase, LostSessionChecks,
+                      RawSession, ScriptedClientCase, ScriptedServer, free_port, reset)
 
 TEXT = b"line\n" * 40_000
 NOT_ENCRYPTED = "Not encrypted: passwords and files are sent in clear. Use -t for TLS.\n"
@@ -802,6 +802,12 @@ class ClientTests(TlsTestCase):
             self.assertEqual(self.returncode, 1)
             self.assertIn(path, out)
             self.assertNotIn("Connected", out)
+
+
+class LostSessionTlsTests(LostSessionChecks, TlsTestCase):
+    @property
+    def client_args(self):
+        return "-C", self.cert
 
 
 class TlsScriptedServer(ScriptedServer):

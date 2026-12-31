@@ -2299,6 +2299,86 @@ class BundledClientTests(FtpTestCase):
         self.assertIn("PWD\n257 ", out)
 
 
+class LostSessionChecks:
+    """How the client behaves at its prompt when the server ends the session; test_tls.py repeats this over TLS."""
+
+    client_args = ()
+
+    def start_client(self, stdin=subprocess.PIPE, **env):
+        cli = subprocess.Popen(
+            [CLI, *self.client_args, "-u", f"{USER}:{PASSWORD}", HOST, str(self.port)],
+            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.local, text=True,
+            env=dict(os.environ, **env))
+        self.addCleanup(cli.stdout.close)
+        self.addCleanup(cli.wait)
+        self.addCleanup(cli.kill)
+        if cli.stdin:
+            self.addCleanup(cli.stdin.close)
+        shown = ""
+        while not shown.endswith("ftp> "):
+            byte = cli.stdout.read(1)
+            self.assertTrue(byte, shown)
+            shown += byte
+        return cli
+
+    def rest_of(self, cli):
+        """Everything the client shows until it ends by itself, although its input stays open."""
+        timer = threading.Timer(15, cli.kill)
+        timer.start()
+        try:
+            out = cli.stdout.read()
+        finally:
+            timer.cancel()
+        self.assertEqual(cli.wait(), 1, out)
+        self.assertEqual(out.count("Disconnected: "), 1, out)
+        self.assertNotIn("ftp>", out)
+        self.assertNotIn("Error", out)
+        return out
+
+    def restart_with_idle_timeout(self):
+        self.proc.terminate()
+        self.proc.wait()
+        self.extra_env = dict(self.extra_env, MYFTP_IDLE_TIMEOUT="2")
+        self.assertTrue(self.start_server())
+
+    def test_idle_timeout_is_explained_at_once(self):
+        self.restart_with_idle_timeout()
+        out = self.rest_of(self.start_client(MYFTP_KEEPALIVE="1", MYFTP_KEEPALIVE_MAX="1"))
+        self.assertTrue(out.startswith("\n421 Idle timeout"), out)
+        self.assertIn("\nDisconnected: no input for over 0 minutes. Run the command again to reconnect.\n", out)
+
+    def test_idle_timeout_while_keepalive_should_run(self):
+        # As after the computer slept: the timeout is not the user's 30 minutes.
+        self.restart_with_idle_timeout()
+        out = self.rest_of(self.start_client())
+        self.assertTrue(out.startswith("\n421 Idle timeout"), out)
+        self.assertIn("Disconnected: the server closed the connection.\n", out)
+
+    def test_server_that_stops(self):
+        cli = self.start_client(MYFTP_KEEPALIVE="1", MYFTP_KEEPALIVE_MAX="1")
+        time.sleep(1.5)
+        self.proc.terminate()
+        self.assertIn("Disconnected: the server closed the connection.\n", self.rest_of(cli))
+
+    def test_unfinished_input_is_dropped(self):
+        # What is left in the terminal would go to the shell.
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        cli = self.start_client(stdin=slave)
+        os.write(master, b"delete important")
+        time.sleep(0.3)
+        self.proc.terminate()
+        self.rest_of(cli)
+        os.write(master, b"\n")
+        self.assertTrue(select.select([slave], [], [], 5)[0])
+        self.assertEqual(os.read(slave, 100), b"\n")
+
+
+class LostSessionTests(LostSessionChecks, FtpTestCase):
+    pass
+
+
 class ScriptedServer:
     """A small FTP server for one client session that records the exact command bytes.
 
@@ -2587,6 +2667,55 @@ class ScriptedClientTests(ScriptedClientCase):
             self.run_cli(server, "pwd")
         self.assertNotEqual(self.returncode, 0)
         self.assertEqual(server.verbs(), ["USER", "PASS"])
+
+    # The end of the session
+
+    def assert_ends_session(self, server, out, verbs):
+        self.assertEqual(self.returncode, 1, out)
+        self.assertEqual(server.verbs()[2:], verbs)
+        self.assertIn("Disconnected: the server closed the connection.\n", out)
+        self.assertEqual(out.count("ftp> "), 1, out)
+        for wrong in "Error", "passive off", self.SWITCHED:
+            self.assertNotIn(wrong, out)
+
+    def test_421_ends_the_session_whatever_the_command(self):
+        cases = [("ls", ["PASV"]), ("get a", ["PASV", "RETR"]), ("delete a b", ["DELE"]), ("cd a", ["CWD"]),
+                 ("rename a b", ["RNFR"]), ("size a", ["SIZE"]), ("bin", ["TYPE"]), ("who", ["SITE"])]
+        for command, verbs in cases:
+            with self.subTest(command=command), ScriptedServer({verbs[-1]: "421 Idle timeout"}) as server:
+                out = self.run_cli(server, command, "pwd")
+                self.assertIn("421 Idle timeout\n", out)
+                self.assert_ends_session(server, out, verbs)
+
+    def test_421_in_active_mode_does_not_switch_to_passive(self):
+        for verb, verbs in ("PORT", ["PORT"]), ("RETR", ["PORT", "RETR"]):
+            with self.subTest(verb=verb), ScriptedServer({verb: "421 Idle timeout"}) as server:
+                self.run_cli(server, "passive off", "get a", "pwd")
+                self.assertEqual((self.returncode, server.verbs()[2:]), (1, verbs))
+
+    def test_connection_that_ends_without_a_reply(self):
+        def hang_up(server, arg):
+            server.conn.shutdown(socket.SHUT_RDWR)
+
+        for command, verb in ("pwd", "PWD"), ("ls", "PASV"), ("who", "SITE"):
+            with self.subTest(command=command), ScriptedServer({verb: hang_up}) as server:
+                self.assert_ends_session(server, self.run_cli(server, command, "size a"), [verb])
+
+    def test_quit_without_a_reply_is_no_error(self):
+        with ScriptedServer({"QUIT": lambda server, arg: None}) as server:
+            out = self.run_cli(server, "pwd")
+        self.assertEqual(self.returncode, 0, out)
+        self.assertNotIn("Disconnected", out)
+
+    def test_other_replies_at_the_prompt_do_not_end_the_session(self):
+        with ScriptedServer({"PASS": "230 Logged in"}) as server:
+            cli = self.start_cli("-u", f"{USER}:{PASSWORD}", HOST, str(server.port))
+            time.sleep(0.5)
+            server.reply("200-Maintenance\r\n200 at noon")
+            time.sleep(0.5)
+            out = cli.communicate(b"pwd\nquit\n", timeout=10)[0].decode()
+        self.assertEqual(cli.returncode, 0, out)
+        self.assertIn("ftp> \n200-Maintenance\n200 at noon\nftp> PWD\n200 ok\n", out)
 
     # Addresses
 
