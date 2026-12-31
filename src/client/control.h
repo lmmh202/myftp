@@ -34,6 +34,7 @@
 #define UPLOAD_END_TIMEOUT_MS 10000  // TLS: wait for the server to take the end of an upload
 #define KEEPALIVE_S 60               // NOOP interval while waiting for input
 #define KEEPALIVE_MAX_S (30 * 60)    // stop keeping an unattended session alive
+#define UNASKED_REPLY_MS 200         // wait for a reply that has begun to arrive at the prompt
 
 // tokenize_line errors
 #define TOKEN_UNCLOSED (-1)
@@ -64,6 +65,7 @@ extern char g_transfer_type;
 extern int g_passive;
 extern char g_last_reply[BUF_SIZE];
 extern int g_abandoned_xfer;
+extern int g_conn_lost;
 extern volatile sig_atomic_t g_sigint;
 
 // main.c
@@ -77,6 +79,7 @@ int read_reply(int fd, char *buf, size_t cap);
 int get_reply_code(const char *line);
 void print_reply_line(const char *line);
 int read_reply_code(void);
+int read_unasked_reply(void);
 int format_ftp_line(char *out, size_t cap, const char *verb, const char *arg);
 int start_ftp_line(const char *line);
 int send_ftp_line(const char *line);

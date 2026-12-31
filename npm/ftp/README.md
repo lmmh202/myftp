@@ -34,6 +34,7 @@ Open the link from the `230-` line to see each change within two seconds. Every 
 
 - Your name and online time are visible to everyone who is logged in. Your files and address are not.
 - Use a password that you use nowhere else. Only a hash of it is stored, and a lost one cannot be recovered.
+- A session ends after more than 30 minutes without input. The client then says so and exits. Run it again to reconnect.
 - When the input is not a terminal, as in a script, the client logs in to the demo account without asking.
 
 To connect elsewhere, pass the client's own arguments:

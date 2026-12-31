@@ -94,7 +94,6 @@ int handle_pwd(int argc, char **argv) {
     }
 
     if (send_ftp_line("PWD\r\n") < 0) {
-        write_error("Error: socket I/O failed\n");
         return 1;
     }
     return 0;
@@ -126,7 +125,6 @@ int handle_cd(int argc, char **argv) {
         return 1;
     }
     if (send_ftp_line(line) < 0) {
-        write_error("Error: socket I/O failed\n");
         return 1;
     }
     return 0;
@@ -154,7 +152,6 @@ int handle_multi_arg_cmd(int argc, char **argv, const char *cmd) {
     }
     for (i = 1; i < argc; i++) {
         if (format_ftp_line(line, sizeof(line), cmd, argv[i]) < 0 || send_ftp_line(line) < 0) {
-            write_error("Error: socket I/O failed\n");
             return 1;
         }
     }
@@ -199,7 +196,6 @@ int handle_rename(int argc, char **argv) {
     }
     code = send_ftp_line(from_line);
     if (code < 0) {
-        write_error("Error: socket I/O failed\n");
         return 1;
     }
     if (code != 350) {
@@ -207,7 +203,6 @@ int handle_rename(int argc, char **argv) {
     }
 
     if (send_ftp_line(to_line) < 0) {
-        write_error("Error: socket I/O failed\n");
         return 1;
     }
 
@@ -220,7 +215,6 @@ int handle_type_cmd(const char *ftp_line, char type_ch) {
 
     code = send_ftp_line(ftp_line);
     if (code < 0) {
-        write_error("Error: socket I/O failed\n");
         return 1;
     }
     if (code != 201) {
@@ -312,7 +306,7 @@ static int handle_who(int argc) {
     return show_online();
 }
 
-/** Send QUIT and leave reading the final reply to the caller. */
+/** Send QUIT and print its reply. Returns 0 if the client should end. */
 int handle_quit(int argc, char **argv) {
     if (argc > 1) {
         if (argv[1][0] == '-') {
@@ -323,10 +317,7 @@ int handle_quit(int argc, char **argv) {
         return 1;
     }
 
-    if (send_ftp_line("QUIT\r\n") < 0) {
-        write_error("Error: socket I/O failed\n");
-        return 1;
-    }
+    send_ftp_line("QUIT\r\n");       // if this fails, the connection is already gone
     return 0;
 }
 
